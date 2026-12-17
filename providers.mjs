@@ -46,7 +46,7 @@ function readableError(provider, detail) {
   if (provider === 'claude' && /oauth.*expired|401|not logged in|failed to authenticate|please run \/login/i.test(detail)) {
     return 'Claude 인증이 필요합니다. PowerShell에서 claude auth login을 실행한 뒤 다시 보내세요.';
   }
-  if (provider === 'gpt' && /not logged in|401|unauthorized|invalid access token/i.test(detail)) {
+  if (provider === 'gpt' && /not logged in|401|unauthorized|invalid access token|authentication required/i.test(detail)) {
     return 'GPT 인증이 필요합니다. PowerShell에서 codex login을 실행한 뒤 다시 보내세요.';
   }
   return detail;
@@ -299,6 +299,8 @@ export function inspectProvider(provider, cwd, codexState) {
       const reply = event.response;
       if (reply.request_id === 'catalog') {
         if (reply.subtype === 'error') return finish(reply.error);
+        // A Claude Code install with no login reports no token source.
+        if (reply.response?.account?.tokenSource === 'none') return finish('not logged in');
         models = claudeCatalog(reply.response);
         request('limits', 'get_usage', { skip_behaviors: true });
       } else if (reply.request_id === 'limits') {

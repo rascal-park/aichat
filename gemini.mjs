@@ -4,6 +4,8 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const { aiChatGemini, APPDATA } = process.env;
@@ -83,8 +85,23 @@ function baseArgs(config, model) {
     '--extensions', 'none', ...(model && model !== 'auto' ? ['--model', model] : [])];
 }
 
+// Whether a usable sign-in method is set up. Only the chosen method's name is read, never a key.
+function signInMethod() {
+  const env = process.env;
+  if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.GOOGLE_GENAI_USE_VERTEXAI || env.GOOGLE_CLOUD_PROJECT) return 'env';
+  try {
+    const home = env.GEMINI_CLI_HOME || homedir();
+    return JSON.parse(readFileSync(join(home, '.gemini', 'settings.json'), 'utf8'))?.security?.auth?.selectedType || null;
+  } catch { return null; }
+}
+
 export function inspectGemini() {
   if (!script) return Promise.resolve({ models: [], error: 'Gemini CLI가 설치되어 있지 않습니다.' });
+  const method = signInMethod();
+  // Free Google sign-in for personal accounts no longer works in Gemini CLI.
+  if (!method || method === 'oauth-personal') {
+    return Promise.resolve({ models: geminiModels, error: 'Gemini 로그인 방법(API 키 등)이 설정되지 않았습니다.' });
+  }
   return Promise.resolve({ models: geminiModels });
 }
 

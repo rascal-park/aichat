@@ -100,7 +100,7 @@ const unavailable = new Map();
 function unavailableReason(message) {
   const text = String(message || '');
   if (/설치되어 있지 않|찾을 수 없|ENOENT|찾지 못했|연결할 수 없/i.test(text)) return 'missing';
-  if (/인증이 필요|로그인|not logged in|log ?in|401|unauthorized|API 키|api key|credential/i.test(text)) return 'login';
+  if (/인증이 필요|로그인|not logged in|log ?in|authenticat|401|unauthorized|API 키|api key|credential/i.test(text)) return 'login';
   return null;
 }
 
