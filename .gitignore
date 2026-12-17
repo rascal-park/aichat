@@ -1,0 +1,10 @@
+# Conversations, attached images, model work folders, logs and runtime state.
+# These are personal data created on each PC and must never be committed.
+data/
+
+# Local tools and editor files
+node_modules/
+.claude/
+*.log
+.env
+.env.*

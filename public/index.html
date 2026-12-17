@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8fc">
+  <title>AI 톡</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar" aria-label="대화방 목록">
+      <div class="brand">
+        <div class="brand-icon" data-icon="brand"></div>
+        <div><strong>AI 톡</strong><span>나만의 AI 대화 공간</span></div>
+      </div>
+      <button class="new-room primary" id="new-room"><span data-icon="plus"></span>새 대화방</button>
+      <label class="search"><span data-icon="search"></span><input id="search" placeholder="대화방 검색" autocomplete="off"></label>
+      <div class="sidebar-label"><span>대화방</span><span id="room-count"></span></div>
+      <nav id="rooms" class="rooms"></nav>
+      <div class="sidebar-footer">
+        <div class="connection" id="connection" role="status"><i></i><span>연결 중</span></div>
+        <span class="local" title="이 PC에 대화방 저장">이 PC에 저장</span>
+      </div>
+    </aside>
+
+    <main class="chat">
+      <header class="chat-header">
+        <button class="icon-button back" id="back" aria-label="대화방 목록" data-icon="back"></button>
+        <span class="room-symbol header-symbol" data-icon="chat"></span>
+        <div class="room-title"><h1 id="room-name">대화방</h1><div id="members" class="members"></div></div>
+        <div class="header-actions">
+          <button class="secondary invite" id="invite"><span data-icon="invite"></span><span>초대·모델</span></button>
+          <button class="icon-button" id="toggle-usage" data-icon="chart" aria-label="계정 사용 한도 보기" aria-controls="usage-panel" aria-expanded="true"></button>
+          <button class="icon-button" id="export-room" data-icon="download" aria-label="대화 내보내기 (.md)" title="대화 내보내기 (.md)"></button>
+          <button class="icon-button remove-room" id="remove-room" data-icon="trash" aria-label="대화방 삭제" title="대화방 삭제"></button>
+        </div>
+      </header>
+      <section class="thread" id="thread" aria-label="메시지" tabindex="0">
+        <div class="timeline" id="timeline"></div>
+      </section>
+      <footer class="composer-area" id="composer-area">
+        <section class="approvals" id="approvals" aria-label="PC 접근 승인 요청" hidden></section>
+        <section class="activity-log" id="activity-log" aria-label="작업 내역" hidden></section>
+        <div class="activity" id="activity" hidden></div>
+        <div class="composer-tools">
+          <label class="target" id="target-wrap"><span data-icon="at"></span><select id="target" aria-label="답변할 참가자"></select></label>
+          <label class="target effort" id="effort-wrap" hidden title="Qwen 추론 강도: 빠를수록 생각을 짧게 하고 바로 답합니다"><select id="qwen-effort" aria-label="Qwen 추론 강도"><option value="fast">Qwen ⚡ 빠름</option><option value="normal">Qwen 보통</option><option value="deep">Qwen 깊게</option></select></label>
+          <button class="secondary pc-access" id="pc-access"><span data-icon="shield"></span>PC 권한</button>
+          <button class="automatic" id="automatic"><span data-icon="loop"></span>자동 대화</button>
+        </div>
+        <div class="attachments" id="attachments" hidden></div>
+        <form class="composer" id="composer">
+          <button type="button" class="attach" id="attach" aria-label="이미지 첨부" title="이미지 첨부 (캡처 붙여넣기·끌어다 놓기도 됩니다)" data-icon="clip"></button>
+          <input type="file" id="image-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+          <textarea rows="1" id="message" maxlength="10000" aria-label="메시지" placeholder="메시지를 입력하세요"></textarea>
+          <button type="submit" class="send primary" id="send" aria-label="전송" data-icon="send" disabled></button>
+        </form>
+        <div class="composer-hint"><span>Ctrl+V 캡처 붙여넣기</span><span>Enter 전송</span><span>Shift + Enter 줄바꿈</span></div>
+      </footer>
+    </main>
+
+    <aside class="usage-panel" id="usage-panel" aria-label="계정 사용 한도">
+      <div class="usage-heading"><div class="usage-icon" data-icon="chart"></div><button id="close-usage" class="icon-button" data-icon="close" aria-label="사용량 닫기"></button></div>
+      <h2>계정 사용 한도</h2>
+      <div class="quota-toolbar"><p class="muted">로그인된 계정의 남은 한도</p><button type="button" class="icon-button" id="refresh-accounts" data-icon="refresh" aria-label="사용 한도 새로고침" title="새로고침"></button></div>
+      <div class="usage-cards" id="usage-cards"></div>
+    </aside>
+  </div>
+
+  <dialog id="dialog"><form id="dialog-form">
+    <div class="dialog-title"><h2 id="dialog-title"></h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="닫기"></button></div>
+    <div id="dialog-body"></div>
+    <p id="dialog-error" class="dialog-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" class="secondary" data-close>취소</button><button type="submit" class="primary" id="dialog-confirm"></button></div>
+  </form></dialog>
+  <div class="toast" id="toast" role="alert" hidden></div>
+</body>
+</html>
