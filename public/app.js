@@ -48,6 +48,30 @@ const presetRoles = {
   debate: { 2: ['찬성', '반대'], 3: ['찬성', '반대', '판정자'] },
 };
 const $ = id => document.getElementById(id);
+// Studio staff catalog comes from the server (staff.mjs).
+const staffRole = id => state.staff?.roles?.[id];
+// "이하늘 · 레벨 디자이너" for an AI with a job in this room, else the AI's name.
+function staffOf(current, provider) {
+  return staffRole(current?.staff?.[provider]);
+}
+function displayName(current, provider) {
+  const role = staffOf(current, provider);
+  return role ? `${role.name} · ${role.title}` : modelNames[provider] || provider;
+}
+function staffSelect(selected) {
+  const select = element('select');
+  select.append(new Option('직무 없음 (일반 AI)', ''));
+  for (const [dept, label] of Object.entries(state.staff?.departments || {})) {
+    const group = document.createElement('optgroup');
+    group.label = label;
+    for (const [id, role] of Object.entries(state.staff.roles)) {
+      if (role.dept === dept) group.append(new Option(`${role.title} · ${role.name}`, id));
+    }
+    select.append(group);
+  }
+  select.value = staffRole(selected) ? selected : '';
+  return select;
+}
 const number = new Intl.NumberFormat('ko-KR');
 const time = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
 const date = new Intl.DateTimeFormat('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' });
@@ -67,7 +91,7 @@ const imageMimes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const expanded = new Set();
 let logOpen = false;
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-let state = { rooms: [], accounts: {} };
+let state = { rooms: [], accounts: {}, studio: {}, staff: { departments: {}, roles: {}, teams: {} } };
 let activeId = localStorage.getItem('ai-chat-room');
 let usageOpen = !matchMedia('(max-width: 820px)').matches;
 let bubbleElements = new Map();
@@ -564,10 +588,15 @@ async function copyText(text) {
   alertUser('복사했어요.');
 }
 
+function authorName(msg) {
+  const role = staffRole(msg.staff);
+  return role ? `${role.name} ${role.title} (${modelNames[msg.role]})` : modelNames[msg.role];
+}
+
 function speakerTitle(msg) {
-  if (msg.role === 'user') return '나';
-  if (msg.kind === 'summary') return `결론 카드 (${modelNames[msg.role]} 정리)`;
-  return [modelNames[msg.role], msg.roleLabel].filter(Boolean).join(' · ');
+  if (msg.role === 'user') return '대표 (나)';
+  if (msg.kind === 'summary') return `결론 카드 (${authorName(msg)} 정리)`;
+  return [authorName(msg), msg.roleLabel].filter(Boolean).join(' · ');
 }
 
 function exportMarkdown(current, runId) {
@@ -623,7 +652,7 @@ function drawSummary(current, msg) {
   const badge = element('span', 'summary-icon');
   badge.innerHTML = iconMarkup('summary');
   head.append(badge, element('strong', '', '결론 카드'),
-    element('span', 'summary-by', `${modelNames[msg.role]} 정리${msg.model ? ` · ${modelLabel(msg.role, msg.model)}` : ''}`));
+    element('span', 'summary-by', `${authorName(msg)} 정리${msg.model ? ` · ${modelLabel(msg.role, msg.model)}` : ''}`));
   const body = element('div', `summary-body md${msg.status === 'streaming' ? ' streaming' : ''}`);
   paintBubble(body, msg);
   bubbleElements.set(msg.id, body);
@@ -642,7 +671,9 @@ function drawMessage(msg, current) {
   if (!mine) row.append(avatar(msg.role));
   const content = element('div', 'message-content');
   if (!mine) {
-    const name = element('span', 'model-name', modelNames[msg.role]);
+    const role = staffRole(msg.staff);
+    const name = element('span', 'model-name', role ? role.name : modelNames[msg.role]);
+    if (role) name.append(element('span', 'staff-tag', role.title), element('span', 'engine-tag', modelNames[msg.role]));
     if (msg.roleLabel) name.append(element('span', 'role-tag', msg.roleLabel));
     if (msg.model) name.append(element('span', 'actual-model', modelLabel(msg.role, msg.model)));
     content.append(name);
@@ -687,9 +718,9 @@ function drawTimeline(current) {
     const empty = element('div', 'empty-state');
     const decoration = element('div', 'empty-illustration');
     decoration.innerHTML = iconMarkup('brand');
-    empty.append(decoration, element('h2', '', '대화를 시작해 보세요'),
+    empty.append(decoration, element('h2', '', current?.models.some(model => staffOf(current, model)) ? '팀원들이 대표님의 지시를 기다리고 있어요' : '대화를 시작해 보세요'),
       element('p', '', current?.models.length ?
-        '아래에 질문이나 함께 이야기하고 싶은 주제를 입력하세요.' :
+        '아래에 업무 지시나 회의 안건을 입력하세요. @이름 또는 @직무로 한 명을 지목할 수 있어요.' :
         'GPT, Claude, Qwen, Gemini 중 대화에 참여할 AI를 초대하세요.'));
     if (current && !current.models.length) empty.append(actionButton('primary', '참가자 초대', 'invite', openInvite));
     timeline.replaceChildren(empty);
@@ -718,7 +749,7 @@ function drawLog(current) {
   const rows = entries.length ? entries.map(entry => {
     const row = element('div', 'log-row');
     row.append(element('span', 'log-time', clock.format(entry.at)),
-      element('span', 'log-who', modelNames[entry.speaker] || entry.speaker),
+      element('span', 'log-who', displayName(current, entry.speaker)),
       element('span', 'log-tool', entry.tool));
     if (entry.detail) row.append(element('pre', 'log-detail', entry.detail));
     return row;
@@ -734,8 +765,8 @@ function drawActivity(current) {
   activity.hidden = !current?.running;
   if (!current?.running) return;
   const label = stopping || current.deleting ? '응답 중지 중…' : progress ?
-    progress.summary ? `${modelNames[progress.speaker]} 결론 카드 정리 중` :
-    `${modelNames[progress.speaker]} ${current.approvals?.length ? '승인 대기 중' : progress.tool || '응답 중'}${progress.total > 1 ? ` · ${progress.current}/${progress.total}` : ''}` : '응답 준비 중…';
+    progress.summary ? `${displayName(current, progress.speaker)} 결론 카드 정리 중` :
+    `${displayName(current, progress.speaker)} ${current.approvals?.length ? '승인 대기 중' : progress.tool || '응답 중'}${progress.total > 1 ? ` · ${progress.current}/${progress.total}` : ''}` : '응답 준비 중…';
   const stop = actionButton('secondary', '중지', 'stop', async () => {
     if (stopping) return;
     stopping = true;
@@ -759,7 +790,7 @@ function drawApprovals(current) {
   panel.hidden = !pending.length;
   panel.replaceChildren(...pending.map(request => {
     const card = element('article', 'approval-card');
-    card.append(element('strong', '', `${modelNames[request.speaker]} · ${request.tool}`));
+    card.append(element('strong', '', `${displayName(current, request.speaker)} · ${request.tool}`));
     if (request.cwd) card.append(element('div', 'approval-folder', request.cwd));
     if (request.reason) card.append(element('div', 'approval-reason', request.reason));
     if (request.detail) {
@@ -816,14 +847,18 @@ function render(forceScroll = false) {
   $('export-room').disabled = !current?.messages.some(msg => msg.text);
   $('pc-access').classList.toggle('enabled', !!current && pcModels.some(model => (current.access?.[model] || 'chat') !== 'chat'));
   composer.disabled = !current;
-  $('members').replaceChildren(...(current ? [element('span', 'member', '나'),
+  $('members').replaceChildren(...(current ? [element('span', 'member', '대표 (나)'),
     ...current.models.map(model => {
       const id = current.modelIds?.[model];
-      return element('span', `member ${model}`, id ? `${modelNames[model]} · ${modelLabel(model, id)}` : modelNames[model]);
+      const role = staffOf(current, model);
+      const engine = id ? `${modelNames[model]} · ${modelLabel(model, id)}` : modelNames[model];
+      const chip = element('span', `member ${model}`, role ? `${role.name} ${role.title} · ${engine}` : engine);
+      if (role) chip.title = role.duty;
+      return chip;
     })] : []));
   const previous = selectedTarget.value;
   selectedTarget.replaceChildren(new Option(current?.models.length ? '참가자 전체' : '참가자 없음', ''),
-    ...(current?.models || []).map(model => new Option(modelNames[model], model)));
+    ...(current?.models || []).map(model => new Option(displayName(current, model), model)));
   selectedTarget.value = current?.models.includes(previous) ? previous : '';
   selectedTarget.disabled = !current?.models.length;
   $('effort-wrap').hidden = !current?.models.includes('qwen');
@@ -867,15 +902,21 @@ function openInvite() {
     const select = element('select');
     select.dataset.modelPicker = model;
     populateModelChoices(select, model, current.modelIds?.[model]);
-    return { model, label, input, select };
+    const job = staffSelect(current.staff?.[model]);
+    const duty = element('p', 'permission-hint');
+    const showDuty = () => { duty.textContent = staffRole(job.value)?.duty || '직무 없이 일반 AI로 답합니다.'; };
+    job.onchange = () => { showDuty(); if (job.value) input.checked = true; };
+    showDuty();
+    return { model, label, input, select, job, duty };
   });
-  showDialog('참가자와 모델', '저장', checks.flatMap(({ model, label, select }) => [
-    label, field(`${modelNames[model]} 모델`, select),
+  showDialog('참가자·직무·모델', '저장', checks.flatMap(({ model, label, select, job, duty }) => [
+    label, field(`${modelNames[model]} 직무`, job), duty, field(`${modelNames[model]} 모델`, select),
     ...(model === 'gemini' ? [element('p', 'gemini-warning', geminiWarning)] : []),
   ]), async () => {
     await roomPost(current.id, 'models', {
       models: checks.filter(check => check.input.checked).map(check => check.model),
       modelIds: Object.fromEntries(checks.map(check => [check.model, check.select.value])),
+      staff: Object.fromEntries(checks.map(check => [check.model, check.job.value])),
     });
   });
 }
@@ -965,7 +1006,7 @@ function openAutomatic() {
       const row = element('div', 'cast-row');
       const select = element('select');
       select.setAttribute('aria-label', `${slot + 1}번째 발언자`);
-      select.append(...invited.map(model => new Option(modelNames[model], model)));
+      select.append(...invited.map(model => new Option(displayName(current, model), model)));
       // The third seat can stay empty, so a three-model room can still run a two-person discussion.
       if (slot === 2) select.append(new Option('참여 안 함', ''));
       select.value = order[slot] || '';
@@ -992,7 +1033,7 @@ function openAutomatic() {
     rounds.replaceChildren(...[1, 2, 3, 4, 5].map(count => new Option(`${count}라운드 · 답변 ${count * order.length}개`, count)));
     rounds.value = String(kept);
     summarizer.replaceChildren(new Option('자동 (마지막 발언자가 아닌 GPT/Claude)', 'auto'),
-      ...order.map(model => new Option(modelNames[model], model)));
+      ...order.map(model => new Option(displayName(current, model), model)));
     summarizer.value = order.includes(summarizerValue) ? summarizerValue : 'auto';
   };
   summarizer.onchange = () => { summarizerValue = summarizer.value; };
@@ -1043,15 +1084,84 @@ function warmRoom(current) {
 }
 
 $('new-room').onclick = () => {
+  const kind = element('select');
+  kind.append(new Option('팀 채널 (부서 회의실)', 'team'), new Option('직원과 1:1 대화', 'direct'), new Option('빈 대화방 (직접 초대)', 'empty'));
+  const team = element('select');
+  team.append(...Object.entries(state.staff.teams).map(([id, item]) => new Option(item.name, id)));
+  const teamHint = element('div', 'team-preview');
+  const drawTeam = () => {
+    const item = state.staff.teams[team.value];
+    if (!item) { teamHint.replaceChildren(); return; }
+    teamHint.replaceChildren(element('p', 'permission-hint', item.note), ...Object.entries(item.staff).map(([model, id]) => {
+      const row = element('div', 'team-member');
+      row.append(avatar(model), element('strong', '', `${staffRole(id).name} · ${staffRole(id).title}`), element('span', 'engine-tag', modelNames[model]));
+      return row;
+    }));
+  };
+  team.onchange = drawTeam;
+  drawTeam();
+  const job = staffSelect('pd');
+  job.firstChild.remove();
+  const engine = element('select');
+  engine.append(...models.map(model => new Option(modelNames[model], model)));
+  engine.value = 'claude';
+  const duty = element('p', 'permission-hint');
+  job.onchange = () => { duty.textContent = staffRole(job.value)?.duty || ''; };
+  job.onchange();
   const input = element('input');
-  input.required = true;
   input.maxLength = 50;
-  input.placeholder = '예: 오늘의 아이디어';
-  showDialog('새 대화방', '만들기', [field('대화방 이름', input)], async () => {
-    const result = await post('rooms', { name: input.value });
+  const teamFields = [field('팀 채널', team), teamHint];
+  const directFields = [field('직원 (직무)', job), duty, field('담당 AI', engine)];
+  const nameField = field('대화방 이름', input);
+  const sync = () => {
+    for (const node of teamFields) node.hidden = kind.value !== 'team';
+    for (const node of directFields) node.hidden = kind.value !== 'direct';
+    input.required = kind.value === 'empty';
+    input.placeholder = kind.value === 'empty' ? '예: 오늘의 아이디어' : '비워 두면 자동으로 이름을 붙입니다';
+  };
+  kind.onchange = sync;
+  sync();
+  showDialog('새 대화방', '만들기', [field('종류', kind), ...teamFields, ...directFields, nameField], async () => {
+    const name = input.value.trim();
+    let data;
+    if (kind.value === 'team') data = { team: team.value, ...(name ? { name } : {}) };
+    else if (kind.value === 'direct') {
+      const role = staffRole(job.value);
+      data = { name: name || `${role.name} ${role.title} 1:1`, models: [engine.value], staff: { [engine.value]: job.value } };
+    } else data = { name };
+    const result = await post('rooms', data);
     selectRoom(result.id);
   });
 };
+
+function openStudio() {
+  const name = element('input');
+  name.maxLength = 60;
+  name.value = state.studio?.name || '';
+  name.placeholder = '예: 별빛 스튜디오 · 퍼즐 어드벤처';
+  const brief = element('textarea');
+  brief.maxLength = 6000;
+  brief.rows = 10;
+  brief.value = state.studio?.brief || '';
+  brief.placeholder = '장르, 핵심 재미, 타깃 유저, 플랫폼(iOS 먼저 → Android 포팅), 엔진, 현재 진행 단계, 정해진 결정 사항 등을 적어 두면 모든 직원이 참고합니다.';
+  const roster = element('div', 'roster');
+  for (const [dept, label] of Object.entries(state.staff.departments)) {
+    roster.append(element('strong', 'roster-dept', label));
+    for (const role of Object.values(state.staff.roles).filter(item => item.dept === dept)) {
+      const row = element('div', 'roster-row');
+      row.append(element('span', 'roster-name', `${role.name} · ${role.title}`), element('small', '', role.duty));
+      roster.append(row);
+    }
+  }
+  showDialog('스튜디오·프로젝트 정보', '저장', [
+    element('p', 'dialog-text', '여기 적은 내용은 직무가 배정된 모든 직원(AI)이 답할 때 함께 받습니다.'),
+    field('스튜디오 / 프로젝트 이름', name), field('프로젝트 소개 (공유 컨텍스트)', brief),
+    field('직원 명단', roster),
+  ], async () => {
+    await post('studio', { name: name.value, brief: brief.value });
+  });
+}
+$('studio').onclick = openStudio;
 $('invite').onclick = openInvite;
 $('pc-access').onclick = openPCSettings;
 $('remove-room').onclick = () => openDelete(room());
@@ -1121,11 +1231,18 @@ $('composer').onsubmit = async event => {
   const images = outgoingImages();
   if (!current || busy || (!text && !images.length)) return;
   const mention = text.match(/^@(gpt|claude|qwen|gemini|클로드|클로두|코덱스|큐웬|큐원|쿠웬|퀜|제미나이|제미니)(?=\s|$)/i)?.[1].toLowerCase();
-  const target = mention ? ({
+  // "@하늘", "@레벨디자이너", "@pd" pick the invited AI that holds that job in this room.
+  const word = !mention && text.match(/^@(\S+)/)?.[1].toLowerCase();
+  const staffTarget = word && current.models.find(model => {
+    const role = staffOf(current, model);
+    return role && [role.name, role.name.slice(1), role.title.replace(/\s+/g, ''), ...role.aliases]
+      .some(alias => alias.toLowerCase() === word || word.startsWith(alias.toLowerCase()));
+  });
+  const target = staffTarget || (mention ? ({
     gpt: 'gpt', 코덱스: 'gpt', claude: 'claude', 클로드: 'claude', 클로두: 'claude',
     qwen: 'qwen', 큐웬: 'qwen', 큐원: 'qwen', 쿠웬: 'qwen', 퀜: 'qwen',
     gemini: 'gemini', 제미나이: 'gemini', 제미니: 'gemini',
-  })[mention] : selectedTarget.value;
+  })[mention] : selectedTarget.value);
   busy = true;
   resizeComposer();
   try {

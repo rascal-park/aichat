@@ -189,7 +189,7 @@ export async function askQwen(prompt, { signal, update, selectedModel, onCatalog
     const latest = turns.at(-1).content;
     const korean = /[\u3131-\u318E\uAC00-\uD7A3]/.test(latest);
     const language = korean ? 'Korean' : 'the same language the user wrote in';
-    const system = plain(instructions) + (korean ? ' The user writes in Korean and may use Korean chat abbreviations made of consonants; read them as casual Korean. Always reply in Korean.' : '');
+    const system = plain(instructions) + (typeof prompt === 'object' && prompt.persona ? '\n' + plain(prompt.persona) : '') + (korean ? ' The user writes in Korean and may use Korean chat abbreviations made of consonants; read them as casual Korean. Always reply in Korean.' : '');
     const head = `<|im_start|>system\n${system}<|im_end|>\n` +
       turns.map(turn => `<|im_start|>${turn.role === 'assistant' ? 'assistant' : 'user'}\n${plain(turn.content)}<|im_end|>\n`).join('') +
       '<|im_start|>assistant\n';
