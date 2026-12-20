@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statSync, rmSync, existsSync } from 'node:fs';
 import { resolve, join, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ask, inspectProvider, prewarm, discardWarm, warmQwen } from './providers.mjs';
+import { ask, inspectProvider, prewarm, discardWarm, warmQwen, reasoningLevels } from './providers.mjs';
 import { roles as staffRoles, defaultStaff, staffInstruction, staffMatches, passPattern, catalog as staffCatalog } from './staff.mjs';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -56,7 +56,7 @@ mkdirSync(codexState, { recursive: true });
 mkdirSync(roomRuntime, { recursive: true });
 
 function newRoom(name) {
-  return { id: randomUUID(), name, models: [], modelIds: {}, access: {}, staff: {}, memory: {}, messages: [], updatedAt: Date.now() };
+  return { id: randomUUID(), name, models: [], modelIds: {}, effort: {}, access: {}, staff: {}, memory: {}, messages: [], updatedAt: Date.now() };
 }
 
 let db;
@@ -69,6 +69,7 @@ function load() {
   }
   for (const room of db.rooms) {
     room.modelIds ||= {};
+    room.effort ||= {};
     room.access ||= {};
     room.staff ||= {};
     room.memory ||= {};
@@ -533,6 +534,8 @@ const commandList = [
     desc: '각 AI가 지금 참고하는 대화 양과 요약 메모 상태를 보여줍니다' },
   { name: 'model', aliases: ['모델'], target: true, args: '[모델 이름 | auto]',
     desc: 'AI의 모델을 보거나 바꿉니다. 예: /model claude opus' },
+  { name: 'effort', aliases: ['강도', '추론'], target: true, args: '[low|medium|high|xhigh|max | auto]',
+    desc: 'AI의 추론 강도를 보거나 바꿉니다. 높을수록 깊게 생각하지만 오래 걸리고 토큰을 더 씁니다. 예: /effort gpt low' },
   { name: '작업', aliases: ['work'], args: '<할 일>',
     desc: 'Claude와 GPT가 서로 이어받으며 일이 끝날 때까지 함께 작업합니다 (둘 다 [작업 완료]하면 종료)' },
   { name: 'help', aliases: ['도움말', '명령어'], desc: '명령어 목록을 보여줍니다' },
@@ -629,7 +632,7 @@ function findModel(provider, query) {
 async function handleCommand(room, { def, target, args }, data) {
   // Without a name in the command, compact/clear/context cover everyone in the room.
   // Only /model also follows the participant picked above the input.
-  const selected = def.name === 'model' && data.target && !['all', 'auto'].includes(data.target) ? data.target : undefined;
+  const selected = (def.name === 'model' || def.name === 'effort') && data.target && !['all', 'auto'].includes(data.target) ? data.target : undefined;
   const targets = (target && target !== 'all' ? [target] : selected ? [selected] : room.models)
     .filter(provider => providers.includes(provider));
   const names = list => list.map(provider => labels[provider]).join('·');
@@ -678,6 +681,20 @@ async function handleCommand(room, { def, target, args }, data) {
         room.modelIds[provider] = option.id;
       }
       systemNote(room, `${labels[provider]} 모델을 ${room.modelIds[provider] ? (findModel(provider, room.modelIds[provider])?.label || room.modelIds[provider]) : '자동 선택'}(으)로 바꿨습니다. 다음 답변부터 적용됩니다.`);
+    }
+  } else if (def.name === 'effort') {
+    const pick = targets.filter(provider => reasoningLevels[provider]);
+    if (!args.length) {
+      systemNote(room, ['**추론 강도**', '', ...pick.map(provider => `- ${labels[provider]}: ${room.effort[provider] || '기본값'} — 선택 가능: ${reasoningLevels[provider].join(', ')}`), '',
+        '바꾸려면 `/effort gpt low`처럼 입력하세요. `auto`는 기본값입니다. 낮을수록 빠르고 토큰이 적게 듭니다.'].join('\n'));
+    } else {
+      if (pick.length !== 1) fail(400, '강도를 바꿀 AI를 하나 정하세요. 예: /effort gpt low');
+      const [provider] = pick;
+      const level = args.join(' ').trim().toLowerCase();
+      if (/^(auto|자동|기본)$/.test(level)) delete room.effort[provider];
+      else if (reasoningLevels[provider].includes(level)) room.effort[provider] = level;
+      else fail(400, `${labels[provider]}의 추론 강도는 ${reasoningLevels[provider].join(', ')} 중에서 고르세요.`);
+      systemNote(room, `${labels[provider]} 추론 강도를 ${room.effort[provider] || '기본값'}(으)로 바꿨습니다. 다음 답변부터 적용됩니다.`);
     }
   } else if (def.name === 'compact') {
     const usable = targets.filter(ready);
@@ -786,7 +803,7 @@ function warmFor(room, speaker, job, access = room.access[speaker] || 'chat', tt
   if (speaker === 'gemini') return;
   try {
     prewarm(speaker, cwdFor(access, job), {
-      codexState: job.codexState, access, selectedModel: room.modelIds[speaker], knownModels: catalog[speaker], tag: room.id, ttl,
+      codexState: job.codexState, access, selectedModel: room.modelIds[speaker], reasoning: room.effort?.[speaker], knownModels: catalog[speaker], tag: room.id, ttl,
     });
   } catch (error) { console.error(error); }
 }
@@ -909,6 +926,7 @@ async function respond(room, job, speaker, prompt, access, extra, images = []) {
     codexState: job.codexState,
     access,
     selectedModel: room.modelIds[speaker],
+    reasoning: room.effort?.[speaker],
     knownModels: catalog[speaker],
     effort: room.qwenEffort || 'fast',
     images,
@@ -1214,7 +1232,7 @@ const server = createServer(async (req, res) => {
       sync();
       return reply(res, 200, { ok: true });
     }
-    if (roomJobs(room.id).length && match[2] !== 'send') fail(409, '진행 중인 응답을 먼저 멈춰주세요.');
+    if (roomJobs(room.id).length && !['send', 'models'].includes(match[2])) fail(409, '진행 중인 응답을 먼저 멈춰주세요.');
     if (match[2] === 'regenerate') {
       const target = room.messages.at(-1);
       if (!target || target.id !== data.id || !providers.includes(target.role) || target.status === 'streaming') {
@@ -1262,7 +1280,21 @@ const server = createServer(async (req, res) => {
         }
         room.modelIds = next;
       }
-      room.models = providers.filter(provider => data.models.includes(provider));
+      if (data.efforts != null) {
+        if (typeof data.efforts !== 'object' || Array.isArray(data.efforts)) fail(400, '추론 강도 선택이 올바르지 않습니다.');
+        const nextEffort = { ...room.effort };
+        for (const provider of Object.keys(reasoningLevels)) {
+          const level = data.efforts[provider];
+          if (level == null || level === '') delete nextEffort[provider];
+          else if (reasoningLevels[provider].includes(level)) nextEffort[provider] = level;
+          else fail(400, `${labels[provider]}의 추론 강도가 올바르지 않습니다.`);
+        }
+        room.effort = nextEffort;
+      }
+      // Model and effort changes apply from the next answer, even while a job runs. Inviting or removing someone does not.
+      const nextModels = providers.filter(provider => data.models.includes(provider));
+      if (roomJobs(room.id).length && nextModels.join() !== room.models.join()) fail(409, '작업 중에는 참가자를 바꿀 수 없습니다. 모델과 추론 강도는 바꿀 수 있습니다.');
+      room.models = nextModels;
       if (room.studio) room.staff = defaultStaff(room.models);
       sync();
       return reply(res, 200, { ok: true });

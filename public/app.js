@@ -375,6 +375,8 @@ function modelLabel(provider, id) {
   return state.accounts?.[provider]?.models?.find(model => model.id === id)?.label || id;
 }
 
+const reasoningOptions = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], gpt: ['low', 'medium', 'high', 'xhigh'] };
+
 function populateModelChoices(select, provider, selected) {
   const available = state.accounts?.[provider]?.models || [];
   const options = available.map(model => new Option(model.label, model.id));
@@ -950,7 +952,7 @@ function render(forceScroll = false) {
   const current = room();
   drawRooms();
   $('room-name').textContent = current?.name || '대화방';
-  $('invite').disabled = !current || current.running;
+  $('invite').disabled = !current;
   $('pc-access').disabled = !current || current.deleting;
   $('remove-room').disabled = !current || current.deleting;
   $('export-room').disabled = !current?.messages.some(msg => msg.text);
@@ -960,7 +962,8 @@ function render(forceScroll = false) {
     ...current.models.map(model => {
       const id = current.modelIds?.[model];
       const role = staffOf(current, model);
-      const engine = id ? `${modelNames[model]} · ${modelLabel(model, id)}` : modelNames[model];
+      const level = current.effort?.[model];
+      const engine = (id ? `${modelNames[model]} · ${modelLabel(model, id)}` : modelNames[model]) + (level ? ` · ${level}` : '');
       const chip = element('span', `member ${model}`, role ? `${engine} · ${role.title}` : engine);
       if (role) chip.title = role.areas.join('\n');
       return chip;
@@ -1001,7 +1004,7 @@ function field(label, input) {
 
 function openInvite() {
   const current = room();
-  if (!current || current.running) return;
+  if (!current) return;
   const checks = models.map(model => {
     const label = element('label', 'model-choice');
     const input = element('input');
@@ -1012,15 +1015,23 @@ function openInvite() {
     const select = element('select');
     select.dataset.modelPicker = model;
     populateModelChoices(select, model, current.modelIds?.[model]);
-    return { model, label, input, select };
+    const level = reasoningOptions[model] ? element('select') : null;
+    if (level) {
+      level.dataset.effortPicker = model;
+      level.replaceChildren(new Option('기본값', ''), ...reasoningOptions[model].map(item => new Option(item, item)));
+      level.value = current.effort?.[model] || '';
+    }
+    return { model, label, input, select, level };
   });
-  showDialog('참가자와 모델', '저장', checks.flatMap(({ model, label, select }) => [
+  showDialog('참가자·모델·추론 강도', '저장', checks.flatMap(({ model, label, select, level }) => [
     label, field(`${modelNames[model]} 모델`, select),
+    ...(level ? [field(`${modelNames[model]} 추론 강도 (낮을수록 빠르고 토큰이 적게 듭니다)`, level)] : []),
     ...(model === 'gemini' ? [element('p', 'gemini-warning', geminiWarning)] : []),
   ]), async () => {
     await roomPost(current.id, 'models', {
       models: checks.filter(check => check.input.checked).map(check => check.model),
       modelIds: Object.fromEntries(checks.map(check => [check.model, check.select.value])),
+      efforts: Object.fromEntries(checks.filter(check => check.level).map(check => [check.model, check.level.value])),
     });
   });
 }

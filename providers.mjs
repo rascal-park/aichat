@@ -104,7 +104,10 @@ function startCLI(isGPT, args, cwd) {
   return child;
 }
 
-function askArgs(provider, { codexState, access = 'chat', selectedModel }) {
+// Reasoning effort a room can pick per AI. Empty means the CLI's own default.
+export const reasoningLevels = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], gpt: ['low', 'medium', 'high', 'xhigh'] };
+
+function askArgs(provider, { codexState, access = 'chat', selectedModel, reasoning }) {
   if (provider === 'gpt') return codexArgs(codexState, access);
   return [
     // Chat mode also reads stream-json so an idle, pre-started process waits for its prompt.
@@ -112,6 +115,7 @@ function askArgs(provider, { codexState, access = 'chat', selectedModel }) {
     '--include-partial-messages',
     '--system-prompt', `${sessionRules(access)} Your name is Claude.`,
     ...(selectedModel ? ['--model', selectedModel] : []),
+    ...(reasoning && reasoningLevels.claude.includes(reasoning) ? ['--effort', reasoning] : []),
   ];
 }
 
@@ -336,7 +340,7 @@ function codexSummary(item) {
 
 export function ask(provider, prompt, cwd, {
   signal, update, codexState, selectedModel, knownModels, onLimits, onCatalog,
-  access = 'chat', requestApproval, cancelApproval, toolStatus, activity, effort, images = [],
+  access = 'chat', requestApproval, cancelApproval, toolStatus, activity, effort, images = [], reasoning,
 }) {
   // Images go to the model as message content. Read them once, here, from the app's data folder.
   const pictures = images.map(image => ({ type: image.type, data: readFileSync(image.path).toString('base64') }));
@@ -353,7 +357,7 @@ export function ask(provider, prompt, cwd, {
   }
   const isGPT = provider === 'gpt';
   const toolsEnabled = access !== 'chat';
-  const args = askArgs(provider, { codexState, access, selectedModel });
+  const args = askArgs(provider, { codexState, access, selectedModel, reasoning });
   if (signal.aborted) return Promise.resolve({ stopped: true });
   return new Promise(resolve => {
     const warm = takeWarm(warmKey(provider, args, cwd));
@@ -497,7 +501,7 @@ export function ask(provider, prompt, cwd, {
       send('turn/start', { threadId, input: [
         ...pictures.map(picture => ({ type: 'image', url: `data:${picture.type};base64,${picture.data}` })),
         { type: 'text', text: prompt, text_elements: [] },
-      ] }, 3);
+      ], ...(reasoning && reasoningLevels.gpt.includes(reasoning) ? { effort: reasoning } : {}) }, 3);
     }
 
     function afterInitialize() {
