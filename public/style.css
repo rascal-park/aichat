@@ -90,6 +90,7 @@ button, .room-symbol, .avatar { -webkit-tap-highlight-color: transparent; }
 .back { display: none; }
 .thread { background: var(--chat); overflow: auto; min-height: 0; scrollbar-color: #c7c9df transparent; }
 .timeline { padding: 21px clamp(17px, 4.2vw, 60px) 24px; max-width: 1000px; margin: auto; display: flex; flex-direction: column; min-height: 100%; gap: 17px; }
+.clear-divider { align-self: center; font-size: 12px; padding: 5px 12px; border-radius: 20px; margin: 4px 0; }
 .day-marker { align-self: center; font-size: 11px; color: #5c627d; border-radius: 20px; background: #e2e5f4; padding: 5px 11px; margin: 5px 0 4px; }
 .empty-state { margin: auto; padding: 38px 0; text-align: center; }
 .empty-illustration { width: 77px; height: 69px; display: grid; place-items: center; margin: 0 auto 20px; color: var(--violet); background: #e1dcfc; border-radius: 25px; transform: rotate(-6deg); }

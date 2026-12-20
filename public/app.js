@@ -811,9 +811,25 @@ function drawMessage(msg, current) {
   return row;
 }
 
+const revealed = new Set();
+
 function drawTimeline(current) {
   bubbleElements = new Map();
-  const messages = (current?.messages || []).filter(msg => msg.kind !== 'compact');
+  let messages = (current?.messages || []).filter(msg => msg.kind !== 'compact');
+  // "화면 지우기" only hides what is above the marker. The AIs keep seeing everything.
+  const marker = current?.viewFrom ? messages.findIndex(msg => msg.id === current.viewFrom) : -1;
+  let divider = null;
+  if (marker >= 0) {
+    const hidden = messages.slice(0, marker + 1).filter(msg => msg.role !== 'system').length;
+    const open = revealed.has(current.id);
+    if (hidden) {
+      const toggle = element('button', 'secondary clear-divider', open ? '여기까지 지운 화면 · 다시 숨기기' : `지운 이전 대화 ${hidden}개 보기`);
+      toggle.type = 'button';
+      toggle.onclick = () => { open ? revealed.delete(current.id) : revealed.add(current.id); drawTimeline(room()); };
+      divider = toggle;
+    }
+    if (!open) messages = messages.slice(marker + 1);
+  }
   if (!messages.length) {
     const empty = element('div', 'empty-state');
     const decoration = element('div', 'empty-illustration');
@@ -824,16 +840,17 @@ function drawTimeline(current) {
         'GPT, Claude, Qwen, Gemini 중 대화에 참여할 AI를 초대하세요.'));
     if (current?.studio) empty.append(roleTable());
     if (current && !current.models.length) empty.append(actionButton('primary', '참가자 초대', 'invite', openInvite));
-    timeline.replaceChildren(empty);
+    timeline.replaceChildren(...(divider ? [divider] : []), empty);
     return;
   }
   let previousDay = '';
-  const nodes = [];
+  const nodes = divider && !revealed.has(current.id) ? [divider] : [];
   for (const msg of messages) {
     const day = date.format(msg.createdAt);
     if (day !== previousDay) nodes.push(element('div', 'day-marker', day));
     previousDay = day;
     nodes.push(drawMessage(msg, current));
+    if (divider && revealed.has(current.id) && msg.id === current.viewFrom) nodes.push(divider);
   }
   timeline.replaceChildren(...nodes);
 }
@@ -955,6 +972,7 @@ function render(forceScroll = false) {
   $('invite').disabled = !current;
   $('pc-access').disabled = !current || current.deleting;
   $('remove-room').disabled = !current || current.deleting;
+  $('clear-screen').disabled = !current?.messages.length;
   $('export-room').disabled = !current?.messages.some(msg => msg.text);
   $('pc-access').classList.toggle('enabled', !!current && pcModels.some(model => (current.access?.[model] || 'chat') !== 'chat'));
   composer.disabled = !current;
@@ -1195,6 +1213,10 @@ $('dialog-form').onsubmit = async event => {
 composer.oninput = () => {
   resizeComposer();
   if (composer.value.trim()) warmRoom(room());
+};
+$('clear-screen').onclick = async () => {
+  if (!room()) return;
+  try { await roomPost(room().id, 'send', { text: '/cls' }); } catch (error) { alertUser(error.message); }
 };
 $('export-room').onclick = () => { if (room()) exportMarkdown(room()); };
 // Menu above the input: slash commands, and @ tags of the participants (Teams style).

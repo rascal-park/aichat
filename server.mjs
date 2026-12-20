@@ -528,6 +528,8 @@ function openPath(file, reveal) {
 const commandList = [
   { name: 'compact', aliases: ['컴팩트', '요약'], target: true,
     desc: '방의 모든 AI의 대화 맥락을 압축합니다 (이후엔 요약 메모 + 최근 대화만 전달, 토큰 절약)' },
+  { name: 'cls', aliases: ['화면지우기', '화면', 'clean'],
+    desc: '화면의 대화만 지웁니다. AI가 보는 맥락과 기록은 그대로이고, 위쪽의 "이전 대화 보기"로 다시 볼 수 있습니다' },
   { name: 'clear', aliases: ['초기화', '잊기'], target: true,
     desc: '이 시점 이전의 대화를 방의 모든 AI의 맥락에서 지웁니다 (화면 기록은 그대로)' },
   { name: 'context', aliases: ['status', '컨텍스트', '상태'], target: true,
@@ -636,6 +638,12 @@ async function handleCommand(room, { def, target, args }, data) {
   const targets = (target && target !== 'all' ? [target] : selected ? [selected] : room.models)
     .filter(provider => providers.includes(provider));
   const names = list => list.map(provider => labels[provider]).join('·');
+  if (def.name === 'cls') {
+    room.viewFrom = room.messages.findLast(item => item.status !== 'streaming')?.id;
+    room.updatedAt = Date.now();
+    sync();
+    return { ok: true };
+  }
   if (def.name === '작업') {
     systemNote(room, '사용법: `/작업 로그인 화면을 만들어서 완성해 줘`처럼 할 일을 적으면 Claude와 GPT가 끝날 때까지 서로 이어받으며 작업합니다. "알아서 끝날 때까지 둘이 작업해 줘"라고 말해도 됩니다.');
     return { ok: true };
@@ -1303,7 +1311,7 @@ const server = createServer(async (req, res) => {
     if (text.length > 10000) fail(400, '메시지는 10,000자까지 입력할 수 있습니다.');
     const forcedWork = text.match(/^\/(?:작업|work)\s+([\s\S]+)$/i);
     const command = forcedWork ? null : parseCommand(text);
-    if (command || forcedWork) await abortAll(room.id);
+    if ((command && command.def.name !== 'cls') || forcedWork) await abortAll(room.id);
     if (command) return reply(res, 200, await handleCommand(room, command, data));
     const requestedAuto = data.target === 'auto';
     const named = namedParticipants(text, room);
