@@ -12,7 +12,10 @@ const npmCodex = APPDATA && join(APPDATA, 'npm', 'node_modules', '@openai', 'cod
   'node_modules', '@openai', `codex-win32-${process.arch}`, 'vendor',
   `${architecture}-pc-windows-msvc`, 'bin', 'codex.exe');
 const localClaude = USERPROFILE && join(USERPROFILE, '.local', 'bin', 'claude.exe');
-const codex = aiChatCodex || (npmCodex && existsSync(npmCodex) ? npmCodex : process.platform === 'win32' ? 'codex.exe' : 'codex');
+// On Mac the ChatGPT app bundles Codex; a shell alias to it is invisible to this server.
+const macCodex = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
+const codex = aiChatCodex || (npmCodex && existsSync(npmCodex) ? npmCodex
+  : process.platform === 'win32' ? 'codex.exe' : process.platform === 'darwin' && existsSync(macCodex) ? macCodex : 'codex');
 const claude = aiChatClaude || (localClaude && existsSync(localClaude) ? localClaude : 'claude');
 const rejectedGPT = new Set();
 
@@ -44,10 +47,10 @@ function claudeUsage(usage) {
 function readableError(provider, detail) {
   if (unavailableModel(detail)) return '이 계정에서 사용할 수 없는 모델입니다. 참가자 설정에서 다른 모델을 선택하세요.';
   if (provider === 'claude' && /oauth.*expired|401|not logged in|failed to authenticate|please run \/login/i.test(detail)) {
-    return 'Claude 인증이 필요합니다. PowerShell에서 claude auth login을 실행한 뒤 다시 보내세요.';
+    return 'Claude 인증이 필요합니다. 터미널에서 claude auth login을 실행한 뒤 다시 보내세요.';
   }
   if (provider === 'gpt' && /not logged in|401|unauthorized|invalid access token|authentication required/i.test(detail)) {
-    return 'GPT 인증이 필요합니다. PowerShell에서 codex login을 실행한 뒤 다시 보내세요.';
+    return 'GPT 인증이 필요합니다. 터미널에서 codex login을 실행한 뒤 다시 보내세요.';
   }
   return detail;
 }

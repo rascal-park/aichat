@@ -28,49 +28,56 @@ const icons = {
 
 const modelNames = { gpt: 'GPT', claude: 'Claude', qwen: 'Qwen', gemini: 'Gemini' };
 const geminiWarning = 'Gemini는 무료 계정이면 대화 내용이 구글 모델 학습에 쓰일 수 있습니다. 회사 작업에는 초대하지 마세요. 채팅 전용이며 PC 접근과 이미지는 주어지지 않습니다.';
-const models = Object.keys(modelNames);
+// Only Claude and GPT staff the studio. Qwen and Gemini stay supported by the server but are hidden here.
+const models = ['claude', 'gpt'];
 const pcModels = ['gpt', 'claude'];
 const accessOptions = {
   chat: ['PC 접근 끔', '채팅 메시지로만 답변합니다.'],
   ask: ['승인 요청', '도구가 추가 권한을 요청하면 명령과 경로를 보고 직접 승인합니다.'],
   auto: ['나 대신 승인', '지원되는 작업은 모델의 자동 검토가 판단합니다. 직접 승인이 필요한 요청은 여기에 표시합니다.'],
-  full: ['전체 권한', '현재 Windows 계정 권한으로 파일을 변경하거나 명령을 실행할 수 있습니다.'],
-};
-const presetOptions = {
-  free: ['자유 토론', '참가자들이 같은 지시를 받고 자유롭게 의견을 주고받습니다.'],
-  critic: ['제안 / 비판 (+ 중재)', '한 명이 제안하고 다른 한 명이 약점을 짚습니다. 3명이면 세 번째가 쟁점을 정리하는 중재자가 됩니다.'],
-  debate: ['찬성 / 반대 (+ 판정)', '찬성과 반대 입장을 끝까지 유지합니다. 3명이면 세 번째가 어느 쪽 근거가 강한지 판정합니다.'],
-  diverge: ['발산 → 수렴', '앞쪽 절반은 아이디어를 최대한 넓히고, 뒤쪽 절반은 묶고 걸러 상위 3개를 고릅니다.'],
-};
-// Role names by number of participants, in speaking order. Mirrors the server's presets.
-const presetRoles = {
-  critic: { 2: ['제안자', '비판자'], 3: ['제안자', '비판자', '중재자'] },
-  debate: { 2: ['찬성', '반대'], 3: ['찬성', '반대', '판정자'] },
+  full: ['전체 권한', '현재 PC 계정 권한으로 파일을 변경하거나 명령을 실행할 수 있습니다.'],
 };
 const $ = id => document.getElementById(id);
-// Studio staff catalog comes from the server (staff.mjs).
+// The studio team (staff.mjs): Claude and GPT each hold one job in a studio room.
 const staffRole = id => state.staff?.roles?.[id];
-// "이하늘 · 레벨 디자이너" for an AI with a job in this room, else the AI's name.
 function staffOf(current, provider) {
   return staffRole(current?.staff?.[provider]);
 }
 function displayName(current, provider) {
   const role = staffOf(current, provider);
-  return role ? `${role.name} · ${role.title}` : modelNames[provider] || provider;
+  return role ? `${modelNames[provider]} · ${role.title}` : modelNames[provider] || provider;
 }
-function staffSelect(selected) {
-  const select = element('select');
-  select.append(new Option('직무 없음 (일반 AI)', ''));
-  for (const [dept, label] of Object.entries(state.staff?.departments || {})) {
-    const group = document.createElement('optgroup');
-    group.label = label;
-    for (const [id, role] of Object.entries(state.staff.roles)) {
-      if (role.dept === dept) group.append(new Option(`${role.title} · ${role.name}`, id));
-    }
-    select.append(group);
+// Who does what. Shown when a room is created and in the studio dialog.
+function roleTable() {
+  const table = element('div', 'role-table');
+  for (const [provider, id] of Object.entries(state.staff?.crew || {})) {
+    const role = staffRole(id);
+    if (!role) continue;
+    const card = element('div', `role-card ${provider}`);
+    const head = element('div', 'role-head');
+    head.append(avatar(provider), element('strong', '', modelNames[provider]), element('span', 'staff-tag', role.title));
+    const list = element('ul', 'role-areas');
+    list.append(...role.areas.map(area => element('li', '', area)));
+    card.append(head, list);
+    table.append(card);
   }
-  select.value = staffRole(selected) ? selected : '';
-  return select;
+  table.append(element('p', 'permission-hint', '질문하시면 두 AI가 서로의 역할을 알고, 담당 영역이면 답하고 아니면 [패스]합니다. 둘에 걸친 일은 각자 맡은 부분만 답합니다.'));
+  return table;
+}
+// Native folder chooser on this PC, for the work folder fields.
+function folderField(input) {
+  const row = element('div', 'folder-row');
+  const pick = actionButton('secondary', '찾아보기', null, async () => {
+    pick.disabled = true;
+    try {
+      const { path } = await post('pick-folder', {});
+      if (path) input.value = path;
+    } catch (error) {
+      alertUser(error.message);
+    } finally { pick.disabled = false; }
+  });
+  row.append(input, pick);
+  return row;
 }
 const number = new Intl.NumberFormat('ko-KR');
 const time = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
@@ -91,7 +98,7 @@ const imageMimes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const expanded = new Set();
 let logOpen = false;
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-let state = { rooms: [], accounts: {}, studio: {}, staff: { departments: {}, roles: {}, teams: {} } };
+let state = { rooms: [], accounts: {}, studio: {}, staff: { roles: {}, crew: {} }, commands: [] };
 let activeId = localStorage.getItem('ai-chat-room');
 let usageOpen = !matchMedia('(max-width: 820px)').matches;
 let bubbleElements = new Map();
@@ -311,10 +318,10 @@ function renderUsage() {
       // This participant cannot answer on this PC. It is skipped in chats, not shown as an error.
       const missing = account.unavailable === 'missing';
       const how = {
-        gpt: missing ? 'Codex CLI를 설치하세요.' : 'PowerShell에서 codex login 실행',
-        claude: missing ? 'Claude Code를 설치하세요.' : 'PowerShell에서 claude auth login 실행',
+        gpt: missing ? 'Codex CLI를 설치하세요.' : '터미널에서 codex login 실행',
+        claude: missing ? 'Claude Code를 설치하세요.' : '터미널에서 claude auth login 실행',
         qwen: 'Ollama와 qwen3 모델을 설치하세요.',
-        gemini: missing ? 'Gemini CLI를 설치하세요.' : 'PowerShell에서 gemini 실행 후 로그인 설정',
+        gemini: missing ? 'Gemini CLI를 설치하세요.' : '터미널에서 gemini 실행 후 로그인 설정',
       }[model];
       card.classList.add('unavailable');
       card.append(element('p', 'unavailable-state', missing ? '설치 안 됨 · 사용할 수 없음' : '로그인 안 됨 · 사용할 수 없음'),
@@ -567,11 +574,93 @@ function inline(text, parent, depth = 0, inLink = false) {
   if (last < text.length) parent.append(text.slice(last));
 }
 
+// "@Claude", "@GPT", "@모든 사용자" and job tags are shown as highlighted chips.
+function paintMentions(node, text) {
+  const words = ['모든 사용자', '모든사용자', '모두', '전체', 'everyone', 'all', 'claude', '클로드', '클로두', 'gpt', 'codex', '코덱스', '지피티',
+    ...Object.values(state.staff?.roles || {}).flatMap(role => [role.title.replace(/\s+/g, ''), role.short, ...role.aliases])]
+    .sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const parts = [];
+  let last = 0;
+  for (const match of text.matchAll(new RegExp(`@(?:${words.join('|')})`, 'gi'))) {
+    parts.push(document.createTextNode(text.slice(last, match.index)), element('span', 'mention', match[0]));
+    last = match.index + match[0].length;
+  }
+  parts.push(document.createTextNode(text.slice(last)));
+  node.replaceChildren(...parts);
+}
+
+// Files an AI mentions (in `code` or as a plain absolute path) become links when they exist in the
+// room's work folder. Click opens the file; the small folder button shows it in the file manager.
+const fileCache = new Map();
+const looksLikePath = text => text.length <= 260 && !/\s|:\/\//.test(text) &&
+  (/^(?:~|\.{0,2})\/[\w.@+\-가-힣\/]+$/.test(text) || /^[\w.@+\-가-힣]+(?:\/[\w.@+\-가-힣]+)+\/?$/.test(text) || /^[\w@+\-가-힣]+\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(text));
+const cleanPath = text => text.trim().replace(/:\d+(?::\d+)?$/, '');
+async function openFile(roomId, path, reveal) {
+  try { await roomPost(roomId, 'open', { path, reveal }); }
+  catch (error) { alertUser(error.message); }
+}
+function fileLink(roomId, path, label, directory) {
+  const anchor = element('a', 'file-link');
+  anchor.href = '#';
+  anchor.title = `${path}\n눌러서 열기`;
+  anchor.append(element('span', 'file-name', label));
+  anchor.onclick = event => { event.preventDefault(); openFile(roomId, path, false); };
+  const reveal = element('button', 'file-reveal', directory ? '열기' : '폴더');
+  reveal.type = 'button';
+  reveal.title = '파일 관리자에서 보기';
+  reveal.onclick = event => { event.preventDefault(); event.stopPropagation(); openFile(roomId, path, true); };
+  const wrap = element('span', 'file-chip');
+  wrap.append(anchor, reveal);
+  return wrap;
+}
+async function linkifyFiles(root, roomId) {
+  if (!roomId) return;
+  const targets = [];
+  for (const code of root.querySelectorAll('code.md-inline-code')) {
+    if (code.closest('a')) continue;
+    const path = cleanPath(code.textContent);
+    if (looksLikePath(path)) targets.push({ node: code, path });
+  }
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('a, code, pre, .file-chip')) texts.push(walker.currentNode);
+  for (const node of texts) {
+    for (const match of node.textContent.matchAll(/(?<![\w.\/~-])(?:~|\/(?:Users|Volumes|private|home|tmp|var))\/[^\s`'"<>()\[\]，。]+/g)) {
+      const raw = match[0].replace(/[.,;:!?]+$/, '');
+      if (looksLikePath(cleanPath(raw))) targets.push({ node, path: cleanPath(raw), text: raw, index: match.index });
+    }
+  }
+  const missing = [...new Set(targets.map(item => item.path))].filter(path => !fileCache.has(`${roomId}\n${path}`));
+  if (missing.length) {
+    try {
+      const { found } = await roomPost(roomId, 'files', { paths: missing });
+      for (const path of missing) fileCache.set(`${roomId}\n${path}`, found[path] || null);
+    } catch { return; }
+    if (!root.isConnected) return;
+  }
+  // Replace from the end so earlier offsets in the same text node stay valid.
+  for (const item of targets.reverse()) {
+    const info = fileCache.get(`${roomId}\n${item.path}`);
+    if (!info || !item.node.isConnected) continue;
+    if (item.text == null) item.node.replaceWith(fileLink(roomId, item.path, item.node.textContent.trim(), info.directory));
+    else {
+      const full = item.node.textContent;
+      const after = full.slice(item.index + item.text.length);
+      item.node.textContent = full.slice(0, item.index);
+      item.node.after(fileLink(roomId, item.path, item.text, info.directory), document.createTextNode(after));
+    }
+  }
+}
+
 function paintBubble(bubble, msg) {
   const fallback = { streaming: '응답 작성 중…', stopped: '응답을 중지했어요.', error: '응답을 받지 못했어요.' };
   bubble.classList.toggle('typing', msg.status === 'streaming' && !msg.text);
-  if (msg.text && msg.role !== 'user') bubble.replaceChildren(renderMarkdown(msg.text));
-  else bubble.textContent = msg.text || fallback[msg.status] || '';
+  if (msg.text && msg.role !== 'user') {
+    bubble.replaceChildren(renderMarkdown(msg.text));
+    if (msg.status !== 'streaming') linkifyFiles(bubble, activeId).catch(() => {});
+  }
+  else if (msg.text) paintMentions(bubble, msg.text);
+  else bubble.textContent = fallback[msg.status] || '';
 }
 
 async function copyText(text) {
@@ -590,11 +679,13 @@ async function copyText(text) {
 
 function authorName(msg) {
   const role = staffRole(msg.staff);
-  return role ? `${role.name} ${role.title} (${modelNames[msg.role]})` : modelNames[msg.role];
+  return role ? `${modelNames[msg.role]} (${role.title})` : modelNames[msg.role];
 }
 
 function speakerTitle(msg) {
-  if (msg.role === 'user') return '대표 (나)';
+  if (msg.role === 'system') return '앱 안내';
+  if (msg.kind === 'compact') return `대화 요약 메모 (${authorName(msg)})`;
+  if (msg.role === 'user') return msg.to ? `대표 (나) → ${[].concat(msg.to).map(model => modelNames[model]).join('·')}` : '대표 (나)';
   if (msg.kind === 'summary') return `결론 카드 (${authorName(msg)} 정리)`;
   return [authorName(msg), msg.roleLabel].filter(Boolean).join(' · ');
 }
@@ -621,7 +712,7 @@ function exportMarkdown(current, runId) {
 }
 
 function messageActions(current, msg) {
-  if (msg.role === 'user' || msg.status === 'streaming') return null;
+  if (msg.role === 'user' || msg.role === 'system' || msg.status === 'streaming') return null;
   const bar = element('div', 'msg-actions');
   const add = (icon, label, action) => {
     const button = actionButton('msg-action', label, icon, action);
@@ -629,7 +720,7 @@ function messageActions(current, msg) {
     bar.append(button);
   };
   if (msg.text) add('copy', '복사', () => copyText(msg.text));
-  if (current.messages.at(-1) === msg && !current.running && current.models.includes(msg.role)) {
+  if (current.messages.at(-1) === msg && !current.running && current.models.includes(msg.role) && msg.kind !== 'compact') {
     add('retry', '다시 생성', async () => {
       try { await roomPost(current.id, 'regenerate', { id: msg.id }); }
       catch (error) { alertUser(error.message); }
@@ -647,12 +738,13 @@ function messageMeta(msg, content) {
 }
 
 function drawSummary(current, msg) {
-  const card = element('article', 'summary-card');
+  const compact = msg.kind === 'compact';
+  const card = element('article', `summary-card${compact ? ' compact-card' : ''}`);
   const head = element('div', 'summary-head');
   const badge = element('span', 'summary-icon');
   badge.innerHTML = iconMarkup('summary');
-  head.append(badge, element('strong', '', '결론 카드'),
-    element('span', 'summary-by', `${authorName(msg)} 정리${msg.model ? ` · ${modelLabel(msg.role, msg.model)}` : ''}`));
+  head.append(badge, element('strong', '', compact ? '대화 요약 메모 (/compact)' : '결론 카드'),
+    element('span', 'summary-by', `${authorName(msg)} ${compact ? '작성' : '정리'}${msg.model ? ` · ${modelLabel(msg.role, msg.model)}` : ''}`));
   const body = element('div', `summary-body md${msg.status === 'streaming' ? ' streaming' : ''}`);
   paintBubble(body, msg);
   bubbleElements.set(msg.id, body);
@@ -665,15 +757,21 @@ function drawSummary(current, msg) {
 }
 
 function drawMessage(msg, current) {
-  if (msg.kind === 'summary') return drawSummary(current, msg);
+  if (msg.role === 'system') {
+    const note = element('article', 'system-note md');
+    note.append(renderMarkdown(msg.text));
+    return note;
+  }
+  if (msg.kind === 'summary' || msg.kind === 'compact') return drawSummary(current, msg);
   const mine = msg.role === 'user';
   const row = element('article', `message-row ${mine ? 'mine' : ''}`);
   if (!mine) row.append(avatar(msg.role));
   const content = element('div', 'message-content');
+  if (mine && msg.to) content.append(element('span', 'to-tag', `→ ${[].concat(msg.to).map(model => modelNames[model]).join('·')}에게`));
   if (!mine) {
     const role = staffRole(msg.staff);
-    const name = element('span', 'model-name', role ? role.name : modelNames[msg.role]);
-    if (role) name.append(element('span', 'staff-tag', role.title), element('span', 'engine-tag', modelNames[msg.role]));
+    const name = element('span', 'model-name', modelNames[msg.role]);
+    if (role) name.append(element('span', 'staff-tag', role.title));
     if (msg.roleLabel) name.append(element('span', 'role-tag', msg.roleLabel));
     if (msg.model) name.append(element('span', 'actual-model', modelLabel(msg.role, msg.model)));
     content.append(name);
@@ -713,15 +811,16 @@ function drawMessage(msg, current) {
 
 function drawTimeline(current) {
   bubbleElements = new Map();
-  const messages = current?.messages || [];
+  const messages = (current?.messages || []).filter(msg => msg.kind !== 'compact');
   if (!messages.length) {
     const empty = element('div', 'empty-state');
     const decoration = element('div', 'empty-illustration');
     decoration.innerHTML = iconMarkup('brand');
-    empty.append(decoration, element('h2', '', current?.models.some(model => staffOf(current, model)) ? '팀원들이 대표님의 지시를 기다리고 있어요' : '대화를 시작해 보세요'),
+    empty.append(decoration, element('h2', '', current?.models.some(model => staffOf(current, model)) ? '대표님의 지시를 기다리고 있어요' : '대화를 시작해 보세요'),
       element('p', '', current?.models.length ?
-        '아래에 업무 지시나 회의 안건을 입력하세요. @이름 또는 @직무로 한 명을 지목할 수 있어요.' :
+        (current.studio ? '아래에 요청을 입력하면 담당 AI가 답합니다. @개발 · @디자인처럼 한 명을 지목할 수도 있어요.' : '아래에 질문이나 함께 이야기하고 싶은 주제를 입력하세요.') :
         'GPT, Claude, Qwen, Gemini 중 대화에 참여할 AI를 초대하세요.'));
+    if (current?.studio) empty.append(roleTable());
     if (current && !current.models.length) empty.append(actionButton('primary', '참가자 초대', 'invite', openInvite));
     timeline.replaceChildren(empty);
     return;
@@ -758,13 +857,16 @@ function drawLog(current) {
   if (follow) panel.scrollTop = panel.scrollHeight;
 }
 
+let activityTimer;
 function drawActivity(current) {
   const progress = current?.progress;
   const activity = $('activity');
   drawLog(current);
   activity.hidden = !current?.running;
-  if (!current?.running) return;
-  const label = stopping || current.deleting ? '응답 중지 중…' : progress ?
+  if (!current?.running) { clearInterval(activityTimer); return; }
+  const working = progress?.parallel;
+  const label = stopping || current.deleting ? '응답 중지 중…' : working ?
+    `${working.map(model => displayName(current, model)).join(' · ') || '마무리'} 동시 작업 중${current.approvals?.length ? ' · 승인 대기' : progress.tool ? ` · ${progress.tool}` : ''}` : progress ?
     progress.summary ? `${displayName(current, progress.speaker)} 결론 카드 정리 중` :
     `${displayName(current, progress.speaker)} ${current.approvals?.length ? '승인 대기 중' : progress.tool || '응답 중'}${progress.total > 1 ? ` · ${progress.current}/${progress.total}` : ''}` : '응답 준비 중…';
   const stop = actionButton('secondary', '중지', 'stop', async () => {
@@ -776,7 +878,15 @@ function drawActivity(current) {
     finally { stopping = false; drawActivity(room()); }
   });
   stop.disabled = stopping || current.deleting;
-  const toggle = element('button', 'activity-toggle', `${logOpen ? '▾' : '▸'} ${label}`);
+  const toggle = element('button', 'activity-toggle');
+  // The elapsed time keeps counting so a long reply does not look frozen.
+  const paintToggle = () => {
+    const seconds = current.startedAt ? Math.max(0, Math.round((Date.now() - current.startedAt) / 1000)) : 0;
+    toggle.textContent = `${logOpen ? '▾' : '▸'} ${label}${current.startedAt ? ` · ${seconds >= 60 ? `${Math.floor(seconds / 60)}분 ` : ''}${seconds % 60}초` : ''}`;
+  };
+  paintToggle();
+  clearInterval(activityTimer);
+  activityTimer = setInterval(() => { if (toggle.isConnected) paintToggle(); else clearInterval(activityTimer); }, 1000);
   toggle.type = 'button';
   toggle.title = '눌러서 지금 하고 있는 작업 내역 보기';
   toggle.setAttribute('aria-expanded', String(logOpen));
@@ -811,7 +921,7 @@ function drawApprovals(current) {
     if (request.tooLong) card.append(element('div', 'approval-reason', '요청이 너무 길어(40만 자 초과) 전체 내용을 확인할 수 없어 승인할 수 없습니다.'));
     async function decide(allow, scope = 'once') {
       if (deciding.has(request.id)) return;
-      if (scope === 'full' && !confirm(`${modelNames[request.speaker]}의 PC 권한을 '전체 권한'으로 올립니다.\n현재 Windows 계정 권한으로 승인 없이 파일을 바꾸고 명령을 실행할 수 있게 됩니다. 계속할까요?`)) return;
+      if (scope === 'full' && !confirm(`${modelNames[request.speaker]}의 PC 권한을 '전체 권한'으로 올립니다.\n현재 PC 계정 권한으로 승인 없이 파일을 바꾸고 명령을 실행할 수 있게 됩니다. 계속할까요?`)) return;
       deciding.add(request.id);
       drawApprovals(room());
       try { await roomPost(current.id, 'approval', { id: request.id, allow, scope }); }
@@ -841,7 +951,6 @@ function render(forceScroll = false) {
   drawRooms();
   $('room-name').textContent = current?.name || '대화방';
   $('invite').disabled = !current || current.running;
-  $('automatic').disabled = !current || current.running;
   $('pc-access').disabled = !current || current.deleting;
   $('remove-room').disabled = !current || current.deleting;
   $('export-room').disabled = !current?.messages.some(msg => msg.text);
@@ -852,8 +961,8 @@ function render(forceScroll = false) {
       const id = current.modelIds?.[model];
       const role = staffOf(current, model);
       const engine = id ? `${modelNames[model]} · ${modelLabel(model, id)}` : modelNames[model];
-      const chip = element('span', `member ${model}`, role ? `${role.name} ${role.title} · ${engine}` : engine);
-      if (role) chip.title = role.duty;
+      const chip = element('span', `member ${model}`, role ? `${engine} · ${role.title}` : engine);
+      if (role) chip.title = role.areas.join('\n');
       return chip;
     })] : []));
   const previous = selectedTarget.value;
@@ -861,9 +970,10 @@ function render(forceScroll = false) {
     ...(current?.models || []).map(model => new Option(displayName(current, model), model)));
   selectedTarget.value = current?.models.includes(previous) ? previous : '';
   selectedTarget.disabled = !current?.models.length;
+  $('flow-wrap').hidden = (current?.models.length || 0) < 2;
   $('effort-wrap').hidden = !current?.models.includes('qwen');
   $('qwen-effort').value = current?.qwenEffort || 'fast';
-  composer.placeholder = current?.running ? '새 메시지를 보내면 진행 중인 응답을 멈춥니다' : '메시지를 입력하세요';
+  composer.placeholder = current?.running ? '작업 중인 AI에게 보내면 그 응답을 멈추고, 끝난 AI에게만 보내면 따로 시작합니다' : '메시지 입력 · @로 AI 지목 · /로 명령어';
   drawActivity(current);
   drawApprovals(current);
   drawAttachments();
@@ -902,21 +1012,15 @@ function openInvite() {
     const select = element('select');
     select.dataset.modelPicker = model;
     populateModelChoices(select, model, current.modelIds?.[model]);
-    const job = staffSelect(current.staff?.[model]);
-    const duty = element('p', 'permission-hint');
-    const showDuty = () => { duty.textContent = staffRole(job.value)?.duty || '직무 없이 일반 AI로 답합니다.'; };
-    job.onchange = () => { showDuty(); if (job.value) input.checked = true; };
-    showDuty();
-    return { model, label, input, select, job, duty };
+    return { model, label, input, select };
   });
-  showDialog('참가자·직무·모델', '저장', checks.flatMap(({ model, label, select, job, duty }) => [
-    label, field(`${modelNames[model]} 직무`, job), duty, field(`${modelNames[model]} 모델`, select),
+  showDialog('참가자와 모델', '저장', checks.flatMap(({ model, label, select }) => [
+    label, field(`${modelNames[model]} 모델`, select),
     ...(model === 'gemini' ? [element('p', 'gemini-warning', geminiWarning)] : []),
   ]), async () => {
     await roomPost(current.id, 'models', {
       models: checks.filter(check => check.input.checked).map(check => check.model),
       modelIds: Object.fromEntries(checks.map(check => [check.model, check.select.value])),
-      staff: Object.fromEntries(checks.map(check => [check.model, check.job.value])),
     });
   });
 }
@@ -950,12 +1054,12 @@ function openPCSettings() {
   });
   const directory = element('input');
   directory.value = current.workDir || '';
-  directory.placeholder = '기본 작업 폴더 또는 E:\\문서 경로';
+  directory.placeholder = '이 방 전용 폴더 또는 /Users/이름/Documents/내게임';
   directory.maxLength = 1024;
   directory.disabled = readonly;
   showDialog('이 대화방의 PC 권한', readonly ? '닫기' : '저장', [
     ...modes.flatMap(({ model, select, hint }) => [field(`${modelNames[model]} 권한`, select), hint]),
-    field('작업 폴더', directory),
+    field('작업 폴더', folderField(directory)),
     ...(readonly ? [element('p', 'dialog-text', '응답을 중지하면 권한과 폴더를 변경할 수 있습니다.')] : []),
   ], async () => {
     if (readonly) return;
@@ -963,114 +1067,6 @@ function openPCSettings() {
       workDir: directory.value.trim(),
       access: Object.fromEntries(modes.map(({ model, select }) => [model, select.value])),
     });
-  });
-}
-
-function openAutomatic() {
-  const current = room();
-  if (!current || current.running) return;
-  if (current.models.length < 2) {
-    alertUser('자동 대화를 하려면 AI를 두 명 이상 초대하세요.');
-    openInvite();
-    return;
-  }
-  warmRoom(current);
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem('ai-chat-auto') || '{}') || {}; } catch { /* Use defaults. */ }
-  const topic = element('textarea');
-  topic.maxLength = 10000;
-  topic.value = composer.value || current.messages.findLast(msg => msg.role === 'user')?.text || '';
-  topic.placeholder = '참가자가 따라야 할 주제나 지시를 입력하세요 (캡처를 붙여넣으면 이미지가 첨부됩니다)';
-  const dialogImages = element('div', 'attachments in-dialog');
-  dialogImages.id = 'dialog-attachments';
-  attachmentStrip(dialogImages);
-  const preset = element('select');
-  preset.replaceChildren(...Object.entries(presetOptions).map(([value, [label]]) => new Option(label, value)));
-  preset.value = presetOptions[saved.preset] ? saved.preset : 'critic';
-  const presetHint = element('p', 'permission-hint', presetOptions[preset.value][1]);
-  preset.onchange = () => { presetHint.textContent = presetOptions[preset.value][1]; };
-  // Speaking order and roles. Two or three of the invited models can take part.
-  const invited = models.filter(model => current.models.includes(model));
-  const savedOrder = Array.isArray(saved.order) ? saved.order.filter(model => invited.includes(model)) : [];
-  let order = savedOrder.length >= 2 ? [...new Set(savedOrder)] : invited.slice(0, 3);
-  const cast = element('div', 'cast');
-  const castHint = element('p', 'permission-hint');
-  const rounds = element('select');
-  const roundsValue = [1, 2, 3, 4, 5].includes(saved.rounds) ? saved.rounds : 2;
-  const summarizer = element('select');
-  let summarizerValue = saved.summarizer || 'auto';
-  const roleName = index => presetRoles[preset.value]?.[order.length]?.[index] ||
-    (preset.value === 'diverge' ? '발산 → 수렴' : preset.value === 'free' ? '자유 발언' : '검토자');
-  const drawCast = () => {
-    cast.replaceChildren(...Array.from({ length: Math.min(invited.length, 3) }, (_, slot) => {
-      const row = element('div', 'cast-row');
-      const select = element('select');
-      select.setAttribute('aria-label', `${slot + 1}번째 발언자`);
-      select.append(...invited.map(model => new Option(displayName(current, model), model)));
-      // The third seat can stay empty, so a three-model room can still run a two-person discussion.
-      if (slot === 2) select.append(new Option('참여 안 함', ''));
-      select.value = order[slot] || '';
-      select.onchange = () => {
-        const next = [...order];
-        const previous = next[slot];
-        const chosen = select.value;
-        const other = next.indexOf(chosen);
-        if (!chosen) next.splice(slot, 1);
-        else if (other >= 0) [next[slot], next[other]] = [chosen, previous];
-        else if (previous) next[slot] = chosen;
-        else next.push(chosen);
-        order = next.filter(Boolean);
-        drawCast();
-      };
-      const label = element('span', 'cast-role', order[slot] ? roleName(slot) : '—');
-      row.append(element('span', 'cast-turn', String(slot + 1)), label, select);
-      return row;
-    }));
-    castHint.textContent = `${order.length}명이 위 순서대로 돌아가며 답합니다.` +
-      (order.includes('qwen') ? ' Qwen은 이 PC의 작은 모델이라 답변이 느리고 짧을 수 있습니다.' : '') +
-      (order.includes('gemini') ? ' Gemini에는 이 토론의 지시와 다른 참가자 답변이 전달되며, 학습에 쓰일 수 있습니다.' : '');
-    const kept = rounds.value ? Number(rounds.value) : roundsValue;
-    rounds.replaceChildren(...[1, 2, 3, 4, 5].map(count => new Option(`${count}라운드 · 답변 ${count * order.length}개`, count)));
-    rounds.value = String(kept);
-    summarizer.replaceChildren(new Option('자동 (마지막 발언자가 아닌 GPT/Claude)', 'auto'),
-      ...order.map(model => new Option(displayName(current, model), model)));
-    summarizer.value = order.includes(summarizerValue) ? summarizerValue : 'auto';
-  };
-  summarizer.onchange = () => { summarizerValue = summarizer.value; };
-  preset.addEventListener('change', drawCast);
-  drawCast();
-  const option = (label, checked, disabled = false) => {
-    const input = element('input');
-    input.type = 'checkbox';
-    input.checked = checked && !disabled;
-    input.disabled = disabled;
-    const wrap = element('label', 'model-choice', label);
-    wrap.append(input);
-    return { input, wrap };
-  };
-  const summary = option('끝나면 결론 카드 만들기 (합의점 · 이견 · 추천안 · 다음 액션)', saved.summary !== false);
-  const summarizerField = field('결론 카드 작성자', summarizer);
-  const syncSummary = () => { summarizer.disabled = !summary.input.checked; };
-  summary.input.onchange = syncSummary;
-  syncSummary();
-  const history = option('이 방의 이전 대화도 참고하기', false, !current.messages.some(msg => msg.text && msg.status === 'done'));
-  const consensus = option('모든 참가자가 합의하면 일찍 종료', saved.consensus === true);
-  showDialog('자동 대화', '시작', [
-    element('p', 'dialog-text', '초대된 AI는 아래 지시와 화면에 공개된 답변을 바탕으로 차례대로 답합니다.'),
-    field('주제', topic), dialogImages, field('토론 방식', preset), presetHint,
-    field('발언 순서와 역할', cast), castHint, field('대화 길이', rounds),
-    summary.wrap, summarizerField, history.wrap, consensus.wrap,
-  ], async () => {
-    if (order.length < 2) throw new Error('토론에는 두 명 이상이 필요합니다.');
-    const choice = { preset: preset.value, rounds: Number(rounds.value), summary: summary.input.checked, consensus: consensus.input.checked,
-      order: [...order], summarizer: summarizer.value };
-    localStorage.setItem('ai-chat-auto', JSON.stringify(choice));
-    const { order: participants, ...rest } = choice;
-    if (!topic.value.trim() && !pendingImages().length) throw new Error('먼저 대화 주제를 입력하세요.');
-    await roomPost(current.id, 'send', { target: 'auto', text: topic.value, history: history.input.checked, participants, images: outgoingImages(), ...rest });
-    attached.delete(current.id);
-    drawAttachments();
-    if (activeId === current.id) { composer.value = ''; resizeComposer(); }
   });
 }
 
@@ -1084,52 +1080,35 @@ function warmRoom(current) {
 }
 
 $('new-room').onclick = () => {
-  const kind = element('select');
-  kind.append(new Option('팀 채널 (부서 회의실)', 'team'), new Option('직원과 1:1 대화', 'direct'), new Option('빈 대화방 (직접 초대)', 'empty'));
-  const team = element('select');
-  team.append(...Object.entries(state.staff.teams).map(([id, item]) => new Option(item.name, id)));
-  const teamHint = element('div', 'team-preview');
-  const drawTeam = () => {
-    const item = state.staff.teams[team.value];
-    if (!item) { teamHint.replaceChildren(); return; }
-    teamHint.replaceChildren(element('p', 'permission-hint', item.note), ...Object.entries(item.staff).map(([model, id]) => {
-      const row = element('div', 'team-member');
-      row.append(avatar(model), element('strong', '', `${staffRole(id).name} · ${staffRole(id).title}`), element('span', 'engine-tag', modelNames[model]));
-      return row;
-    }));
-  };
-  team.onchange = drawTeam;
-  drawTeam();
-  const job = staffSelect('pd');
-  job.firstChild.remove();
-  const engine = element('select');
-  engine.append(...models.map(model => new Option(modelNames[model], model)));
-  engine.value = 'claude';
-  const duty = element('p', 'permission-hint');
-  job.onchange = () => { duty.textContent = staffRole(job.value)?.duty || ''; };
-  job.onchange();
   const input = element('input');
+  input.required = true;
   input.maxLength = 50;
-  const teamFields = [field('팀 채널', team), teamHint];
-  const directFields = [field('직원 (직무)', job), duty, field('담당 AI', engine)];
-  const nameField = field('대화방 이름', input);
-  const sync = () => {
-    for (const node of teamFields) node.hidden = kind.value !== 'team';
-    for (const node of directFields) node.hidden = kind.value !== 'direct';
-    input.required = kind.value === 'empty';
-    input.placeholder = kind.value === 'empty' ? '예: 오늘의 아이디어' : '비워 두면 자동으로 이름을 붙입니다';
-  };
-  kind.onchange = sync;
-  sync();
-  showDialog('새 대화방', '만들기', [field('종류', kind), ...teamFields, ...directFields, nameField], async () => {
-    const name = input.value.trim();
-    let data;
-    if (kind.value === 'team') data = { team: team.value, ...(name ? { name } : {}) };
-    else if (kind.value === 'direct') {
-      const role = staffRole(job.value);
-      data = { name: name || `${role.name} ${role.title} 1:1`, models: [engine.value], staff: { [engine.value]: job.value } };
-    } else data = { name };
-    const result = await post('rooms', data);
+  input.placeholder = '예: 퍼즐 게임 개발';
+  const folder = element('input');
+  folder.maxLength = 1024;
+  folder.placeholder = '/Users/이름/Documents/내게임';
+  const access = element('select');
+  access.replaceChildren(...Object.entries(accessOptions).map(([value, [label]]) => new Option(label, value)));
+  access.value = 'ask';
+  const accessHint = element('p', 'permission-hint', accessOptions.ask[1]);
+  access.onchange = () => { accessHint.textContent = accessOptions[access.value][1]; };
+  const team = element('input');
+  team.type = 'checkbox';
+  team.checked = true;
+  const teamLabel = element('label', 'model-choice', '게임 개발 팀 (Claude + GPT, 역할 분담)');
+  teamLabel.append(team);
+  const table = element('div');
+  const drawTable = () => table.replaceChildren(...(team.checked ? [roleTable()] : []));
+  team.onchange = drawTable;
+  drawTable();
+  showDialog('새 대화방', '만들기', [
+    field('대화방 이름', input),
+    field('작업 폴더 (게임 프로젝트)', folderField(folder)),
+    field('Claude·GPT의 PC 권한', access), accessHint,
+    teamLabel, table,
+  ], async () => {
+    const result = await post('rooms', { name: input.value, studio: team.checked, workDir: folder.value.trim(),
+      ...(folder.value.trim() ? { access: access.value } : {}) });
     selectRoom(result.id);
   });
 };
@@ -1138,25 +1117,16 @@ function openStudio() {
   const name = element('input');
   name.maxLength = 60;
   name.value = state.studio?.name || '';
-  name.placeholder = '예: 별빛 스튜디오 · 퍼즐 어드벤처';
+  name.placeholder = '예: 별빛 퍼즐 (iOS 먼저, Android 포팅 예정)';
   const brief = element('textarea');
   brief.maxLength = 6000;
-  brief.rows = 10;
+  brief.rows = 8;
   brief.value = state.studio?.brief || '';
-  brief.placeholder = '장르, 핵심 재미, 타깃 유저, 플랫폼(iOS 먼저 → Android 포팅), 엔진, 현재 진행 단계, 정해진 결정 사항 등을 적어 두면 모든 직원이 참고합니다.';
-  const roster = element('div', 'roster');
-  for (const [dept, label] of Object.entries(state.staff.departments)) {
-    roster.append(element('strong', 'roster-dept', label));
-    for (const role of Object.values(state.staff.roles).filter(item => item.dept === dept)) {
-      const row = element('div', 'roster-row');
-      row.append(element('span', 'roster-name', `${role.name} · ${role.title}`), element('small', '', role.duty));
-      roster.append(row);
-    }
-  }
-  showDialog('스튜디오·프로젝트 정보', '저장', [
-    element('p', 'dialog-text', '여기 적은 내용은 직무가 배정된 모든 직원(AI)이 답할 때 함께 받습니다.'),
-    field('스튜디오 / 프로젝트 이름', name), field('프로젝트 소개 (공유 컨텍스트)', brief),
-    field('직원 명단', roster),
+  brief.placeholder = '장르, 핵심 재미, 타깃 유저, 엔진, 현재 진행 단계, 정해진 결정 사항 등을 적어 두면 두 AI가 항상 참고합니다.';
+  showDialog('프로젝트 정보와 역할', '저장', [
+    element('p', 'dialog-text', '여기 적은 내용은 게임 개발 팀 방의 Claude와 GPT가 답할 때 함께 받습니다.'),
+    field('프로젝트 이름', name), field('프로젝트 소개 (공유 컨텍스트)', brief),
+    field('역할 분담', roleTable()),
   ], async () => {
     await post('studio', { name: name.value, brief: brief.value });
   });
@@ -1165,7 +1135,6 @@ $('studio').onclick = openStudio;
 $('invite').onclick = openInvite;
 $('pc-access').onclick = openPCSettings;
 $('remove-room').onclick = () => openDelete(room());
-$('automatic').onclick = openAutomatic;
 $('qwen-effort').onchange = async () => {
   const current = room();
   if (!current) return;
@@ -1217,7 +1186,98 @@ composer.oninput = () => {
   if (composer.value.trim()) warmRoom(room());
 };
 $('export-room').onclick = () => { if (room()) exportMarkdown(room()); };
+// Menu above the input: slash commands, and @ tags of the participants (Teams style).
+const menu = $('command-menu');
+let menuItems = [];
+let menuIndex = 0;
+function commandEntries() {
+  const current = room();
+  const invited = current?.models.filter(model => models.includes(model)) || [];
+  return (state.commands || []).flatMap(command => {
+    const base = { kind: 'command', text: `/${command.name}`, desc: command.desc, args: command.args };
+    if (!command.target || !invited.length) return [base];
+    return [base, ...invited.map(model => ({ kind: 'command', text: `/${command.name} ${model}`, desc: `${modelNames[model]}만: ${command.desc}`, args: command.args }))];
+  });
+}
+const mentionAlias = { claude: ['클로드', '클로두'], gpt: ['codex', '코덱스', '지피티'] };
+function mentionEntries() {
+  const current = room();
+  const invited = current?.models.filter(model => models.includes(model)) || [];
+  const items = invited.length > 1 ? [{ kind: 'mention', text: '@모든 사용자', desc: '방의 모든 AI에게 묻습니다',
+    keys: ['모든사용자', '모두', '전체', 'all', 'everyone'] }] : [];
+  for (const model of invited) {
+    const role = staffOf(current, model);
+    items.push({ kind: 'mention', text: `@${modelNames[model]}`, model,
+      desc: `${role ? role.title + ' · ' : ''}이 AI에게 묻습니다 (다른 AI도 대화를 봅니다)`,
+      keys: [model, ...(mentionAlias[model] || []), ...(role ? [role.short, role.title.replace(/\s+/g, ''), ...role.aliases] : [])].map(key => key.toLowerCase()) });
+  }
+  return items;
+}
+function slashItems(value) {
+  const typed = value.trimStart().toLowerCase();
+  const aliases = Object.fromEntries((state.commands || []).flatMap(command => command.aliases.map(alias => [`/${alias}`, `/${command.name}`])));
+  const alias = Object.keys(aliases).find(key => typed === key || typed.startsWith(key + ' '));
+  const query = (alias ? aliases[alias] + typed.slice(alias.length) : typed).trimEnd();
+  return commandEntries().filter(item => item.text.startsWith(query));
+}
+function mentionItems() {
+  const caret = composer.selectionStart ?? composer.value.length;
+  const match = composer.value.slice(0, caret).match(/(^|\s)@([^\s@]*)$/);
+  if (!match) return [];
+  const query = match[2].toLowerCase();
+  return mentionEntries().filter(item => !query || item.keys.some(key => key.includes(query)))
+    .map(item => ({ ...item, start: caret - match[2].length - 1, end: caret }));
+}
+function closeMenu() { menu.hidden = true; menuItems = []; }
+function drawMenu() {
+  if (!room()) return closeMenu();
+  const value = composer.value;
+  menuItems = value.startsWith('/') && !value.includes('\n') ? slashItems(value) : [];
+  if (!menuItems.length) menuItems = mentionItems();
+  if (!menuItems.length) return closeMenu();
+  menuIndex = Math.min(menuIndex, menuItems.length - 1);
+  menu.replaceChildren(...menuItems.map((item, index) => {
+    const row = element('button', `command-item${index === menuIndex ? ' active' : ''}`);
+    row.type = 'button';
+    row.setAttribute('role', 'option');
+    row.append(element('code', '', item.text + (item.args ? ' ' + item.args : '')), element('span', '', item.desc));
+    row.onmousedown = event => { event.preventDefault(); pickItem(item); };
+    return row;
+  }));
+  menu.hidden = false;
+}
+function pickItem(item) {
+  if (item.kind === 'mention') {
+    const value = composer.value;
+    composer.value = value.slice(0, item.start) + item.text + ' ' + value.slice(item.end);
+    const caret = item.start + item.text.length + 1;
+    composer.setSelectionRange(caret, caret);
+  } else {
+    composer.value = item.text + (item.args ? ' ' : '');
+  }
+  composer.focus();
+  menuIndex = 0;
+  resizeComposer();
+  drawMenu();
+}
+composer.addEventListener('input', () => { menuIndex = 0; drawMenu(); });
+composer.addEventListener('click', () => drawMenu());
 composer.onkeydown = event => {
+  if (!menu.hidden && menuItems.length) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      menuIndex = (menuIndex + (event.key === 'ArrowDown' ? 1 : -1) + menuItems.length) % menuItems.length;
+      return drawMenu();
+    }
+    if (event.key === 'Escape') { event.preventDefault(); return closeMenu(); }
+    // Tab always completes. Enter completes a tag, and a command unless it is already typed out.
+    const chosen = menuItems[menuIndex];
+    const plainEnter = event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
+    if (event.key === 'Tab' || (plainEnter && (chosen.kind === 'mention' || (composer.value.trim() !== chosen.text && !chosen.args)))) {
+      event.preventDefault();
+      return pickItem(chosen);
+    }
+  }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     if (!$('send').disabled) $('composer').requestSubmit();
@@ -1230,27 +1290,15 @@ $('composer').onsubmit = async event => {
   const text = composer.value.trim();
   const images = outgoingImages();
   if (!current || busy || (!text && !images.length)) return;
-  const mention = text.match(/^@(gpt|claude|qwen|gemini|클로드|클로두|코덱스|큐웬|큐원|쿠웬|퀜|제미나이|제미니)(?=\s|$)/i)?.[1].toLowerCase();
-  // "@하늘", "@레벨디자이너", "@pd" pick the invited AI that holds that job in this room.
-  const word = !mention && text.match(/^@(\S+)/)?.[1].toLowerCase();
-  const staffTarget = word && current.models.find(model => {
-    const role = staffOf(current, model);
-    return role && [role.name, role.name.slice(1), role.title.replace(/\s+/g, ''), ...role.aliases]
-      .some(alias => alias.toLowerCase() === word || word.startsWith(alias.toLowerCase()));
-  });
-  const target = staffTarget || (mention ? ({
-    gpt: 'gpt', 코덱스: 'gpt', claude: 'claude', 클로드: 'claude', 클로두: 'claude',
-    qwen: 'qwen', 큐웬: 'qwen', 큐원: 'qwen', 쿠웬: 'qwen', 퀜: 'qwen',
-    gemini: 'gemini', 제미나이: 'gemini', 제미니: 'gemini',
-  })[mention] : selectedTarget.value);
+  // Tags such as @Claude / @GPT / @모든 사용자 inside the text are parsed by the server.
+  const target = selectedTarget.value;
   busy = true;
   resizeComposer();
   try {
-    if (current.running) await roomPost(current.id, 'stop');
-    await roomPost(current.id, 'send', { text, target, ...(images.length ? { images } : {}) });
+    await roomPost(current.id, 'send', { text, target, flow: $('flow').value, ...(images.length ? { images } : {}) });
     attached.delete(current.id);
     drawAttachments();
-    if (current.id === activeId && composer.value.trim() === text) composer.value = '';
+    if (current.id === activeId && composer.value.trim() === text) { composer.value = ''; closeMenu(); }
     if (current.id !== activeId && drafts.get(current.id)?.trim() === text) drafts.delete(current.id);
   } catch (error) {
     alertUser(error.message);

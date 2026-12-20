@@ -16,7 +16,7 @@
         <div><strong>AI 톡</strong><span>게임 스튜디오 팀 채팅</span></div>
       </div>
       <button class="new-room primary" id="new-room"><span data-icon="plus"></span>새 대화방</button>
-      <button class="secondary studio-button" id="studio"><span data-icon="invite"></span>스튜디오·직원 명단</button>
+      <button class="secondary studio-button" id="studio"><span data-icon="invite"></span>프로젝트 정보·역할</button>
       <label class="search"><span data-icon="search"></span><input id="search" placeholder="대화방 검색" autocomplete="off"></label>
       <div class="sidebar-label"><span>대화방</span><span id="room-count"></span></div>
       <nav id="rooms" class="rooms"></nav>
@@ -45,11 +45,12 @@
         <section class="approvals" id="approvals" aria-label="PC 접근 승인 요청" hidden></section>
         <section class="activity-log" id="activity-log" aria-label="작업 내역" hidden></section>
         <div class="activity" id="activity" hidden></div>
+        <div class="command-menu" id="command-menu" role="listbox" aria-label="명령어" hidden></div>
         <div class="composer-tools">
-          <label class="target" id="target-wrap"><span data-icon="at"></span><select id="target" aria-label="답변할 참가자"></select></label>
+          <label class="target" id="target-wrap" hidden><span data-icon="at"></span><select id="target" aria-label="답변할 참가자"></select></label>
           <label class="target effort" id="effort-wrap" hidden title="Qwen 추론 강도: 빠를수록 생각을 짧게 하고 바로 답합니다"><select id="qwen-effort" aria-label="Qwen 추론 강도"><option value="fast">Qwen ⚡ 빠름</option><option value="normal">Qwen 보통</option><option value="deep">Qwen 깊게</option></select></label>
+          <label class="target flow" id="flow-wrap" hidden title="자동: 말투로 판단 · 순차: 앞 AI의 답을 보고 이어서 · 동시: 각자 따로 동시에"><select id="flow" aria-label="답변 방식"><option value="auto">방식 자동</option><option value="sequential">순차 (이어받기)</option><option value="parallel">동시</option></select></label>
           <button class="secondary pc-access" id="pc-access"><span data-icon="shield"></span>PC 권한</button>
-          <button class="automatic" id="automatic"><span data-icon="loop"></span>자동 대화</button>
         </div>
         <div class="attachments" id="attachments" hidden></div>
         <form class="composer" id="composer">
@@ -58,7 +59,7 @@
           <textarea rows="1" id="message" maxlength="10000" aria-label="메시지" placeholder="메시지를 입력하세요"></textarea>
           <button type="submit" class="send primary" id="send" aria-label="전송" data-icon="send" disabled></button>
         </form>
-        <div class="composer-hint"><span>Ctrl+V 캡처 붙여넣기</span><span>Enter 전송</span><span>Shift + Enter 줄바꿈</span></div>
+        <div class="composer-hint"><span>@ 지목</span><span>/ 명령어</span><span>Ctrl+V 캡처 붙여넣기</span><span>Enter 전송</span><span>Shift + Enter 줄바꿈</span></div>
       </footer>
     </main>
 
