@@ -511,10 +511,15 @@ const openable = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'pdf', 'tx
   'js', 'mjs', 'ts', 'tsx', 'jsx', 'swift', 'm', 'h', 'c', 'cpp', 'py', 'kt', 'java', 'gradle', 'yml', 'yaml', 'toml', 'xml',
   'plist', 'strings', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'wav', 'aiff', 'ttf', 'otf', 'sketch', 'fig', 'psd']);
 
+// On Windows the default action for these is to run them (Windows Script Host and others),
+// so they are only shown in the file manager, never opened.
+const windowsRunnable = new Set(['js', 'jse', 'py', 'pyw', 'vbs', 'vbe', 'wsf', 'wsh', 'hta', 'bat', 'cmd', 'ps1', 'msc', 'scr']);
+
 function openPath(file, reveal) {
   const extension = file.real.split('.').pop().toLowerCase();
   const project = /\.(xcodeproj|xcworkspace)$/i.test(file.real);
-  const direct = !reveal && (file.directory ? !/\.[\w]+$/.test(file.real) || project : openable.has(extension));
+  const runnable = process.platform === 'win32' && windowsRunnable.has(extension);
+  const direct = !reveal && (file.directory ? !/\.[\w]+$/.test(file.real) || project : openable.has(extension) && !runnable);
   const [command, args] = process.platform === 'darwin'
     ? ['open', direct ? [file.real] : file.directory ? ['-R', file.real] : ['-R', file.real]]
     : process.platform === 'win32'
