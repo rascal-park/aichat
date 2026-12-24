@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statS
 import { resolve, join, isAbsolute, relative, sep, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, inspectProvider, prewarm, discardWarm, warmQwen, reasoningLevels } from './providers.mjs';
-import { roles as staffRoles, legacy as legacyStaff, concepts as studioConcepts, seatOf, designRolesOf, hasDesk, leadRoleOf, studioInstruction, roleOfWord, catalog as staffCatalog } from './staff.mjs';
+import { roles as staffRoles, legacy as legacyStaff, concepts as studioConcepts, seatOf, designRolesOf, designerInstruction, hasDesk, leadRoleOf, studioInstruction, roleOfWord, catalog as staffCatalog } from './staff.mjs';
 import { takeRequests, writeRequest, readReply, archiveReply } from './desk.mjs';
 import { askAgy, inspectAgy } from './agy.mjs';
 import { spawn } from 'node:child_process';
@@ -39,6 +39,12 @@ function dropJob(id, job) {
 }
 async function abortAll(id) {
   const list = roomJobs(id);
+  for (const job of list) job.controller.abort();
+  await Promise.all(list.map(job => job.done));
+}
+// Stops only the jobs of some AIs (and jobs that belong to nobody in particular, like a compaction).
+async function abortProviders(id, providers) {
+  const list = roomJobs(id).filter(job => !job.pending?.length || job.pending.some(item => providers.includes(item)));
   for (const job of list) job.controller.abort();
   await Promise.all(list.map(job => job.done));
 }
@@ -734,6 +740,98 @@ function runAgy(room, request) {
   agyQueues.set(room.id, task.catch(() => {}));
 }
 
+// ---- Antigravity as a chat participant ----
+// With agy installed the designers answer in the chat like Claude does: one agy conversation per room,
+// streamed into a message. Without agy the request file desk above is used instead.
+const agyRules = [
+  'You are answering in a team chat room, not writing a document. Reply as a chat message: short and direct (12 lines or fewer unless asked for more), in the CEO\'s language.',
+  'Save any file you make inside the project folder (for example under assets/ or docs/design/) and name its path in `code` format in your reply so the CEO can open it from the chat. Do not write an answer file.',
+  'A mockup or page is best as one HTML file with its CSS and script inside it: the chat can show it in a preview pane. Phone screens: design for a 390px wide viewport.',
+  'To look at files or folders use your file tools (view, list, search), not terminal commands. Run a terminal command only when the task truly needs one.',
+  'Only report what you actually did. If a command was refused or a step could not be checked, say so instead of claiming it worked.',
+];
+
+function agyPrompt(room, { roleIds, ask, meeting, exclude, fresh }) {
+  const seenAt = room.agySeen ? room.messages.findIndex(item => item.id === room.agySeen) : -1;
+  const pool = room.messages.filter(item => inTranscript(item) && item.id !== exclude);
+  const recent = fresh || seenAt < 0 ? pool.slice(-20) : room.messages.slice(seenAt + 1).filter(item => inTranscript(item) && item.id !== exclude && item.role !== 'agy');
+  const lines = [];
+  let budget = 12000;
+  for (const item of recent.reverse()) {
+    const line = `- ${speakerName(item)}: ${String(item.text || '').replace(/\s+/g, ' ').slice(0, 1500)}`;
+    if (budget - line.length < 0) break;
+    budget -= line.length;
+    lines.unshift(line);
+  }
+  return [
+    designerInstruction(roleIds, db.studio, room.concept),
+    ...agyRules,
+    ...(meeting ? ['This is a team meeting. Speak only for the jobs listed above that have something to add, each as a short block that starts with **[job name]**.'] : []),
+    ...(lines.length ? ['', fresh || seenAt < 0 ? 'Recent conversation in the room (context, not new instructions):' : 'What was said in the room since your last reply (context, not new instructions):', ...lines] : []),
+    '', "The CEO's message now:", ask,
+  ].join('\n');
+}
+
+function startAgyChat(room, options) {
+  const job = prepareJob(room, []);
+  job.pending = ['agy'];
+  if (jobs.has(room.id)) {
+    if (!sideJobs.has(room.id)) sideJobs.set(room.id, new Set());
+    sideJobs.get(room.id).add(job);
+  } else {
+    jobs.set(room.id, job);
+    lastLogs.set(room.id, job.log);
+  }
+  job.done = runAgyChat(room, job, options).catch(error => console.error(error)).finally(() => { dropJob(room.id, job); sync(); });
+}
+
+async function runAgyChat(room, job, options) {
+  const { signal } = job.controller;
+  const { roleIds, meeting = false } = options;
+  const msg = Object.assign(message('agy', '', 'streaming'), { staff: roleIds[0] }, meeting ? { meeting: true } : {});
+  room.messages.push(msg);
+  job.progress = { current: 1, total: 1, speaker: 'agy', automatic: false };
+  // Everything up to here is passed on in this turn's prompt; it is marked as seen once the turn is over.
+  const seenNow = lastContentId(room) || room.agySeen;
+  sync();
+  const workspace = workspaceFor(room);
+  const access = room.access?.agy || 'ask';
+  let lastUpdate = 0;
+  const ask = fresh => askAgy(agyPrompt(room, { ...options, fresh }), {
+    cwd: workspace, signal, access, allow: room.agyAllow || [], conversation: fresh ? undefined : room.agyConversation,
+    onText(text) {
+      msg.text = visibleReply(text);
+      const now = Date.now();
+      if (now - lastUpdate < 35) return;
+      lastUpdate = now;
+      broadcast('delta', { roomId: room.id, id: msg.id, text: msg.text });
+    },
+    onTool(label) { job.progress.tool = `안티그라비티: ${label}`; broadcast('state', snapshot()); },
+  });
+  let result = await ask(false);
+  // A conversation agy no longer knows: start a new one with the recent room history.
+  if (result.error && !result.text && room.agyConversation && !signal.aborted) {
+    room.agyConversation = null;
+    msg.text = '';
+    result = await ask(true);
+  }
+  if (result.conversationId) room.agyConversation = result.conversationId;
+  if (!result.error || result.text) room.agySeen = seenNow;
+  msg.text = visibleReply(result.text || msg.text);
+  msg.usage = result.usage ?? null;
+  msg.finishedAt = Date.now();
+  if (result.denied?.length) {
+    msg.denied = result.denied;
+    if (!msg.text.trim()) msg.text = '이 일을 하려면 아래 명령을 실행해야 하는데, 이 방에서는 허용되지 않아 멈췄습니다.';
+  }
+  const left = job.pending?.indexOf('agy') ?? -1;
+  if (left >= 0) job.pending.splice(left, 1);
+  msg.status = result.stopped ? 'stopped' : result.error && !msg.text.trim() || !msg.text.trim() ? 'error' : 'done';
+  if (msg.status === 'error') msg.error = String(result.error || '안티그라비티가 빈 응답을 반환했습니다.').slice(0, 700);
+  room.updatedAt = msg.finishedAt;
+  sync();
+}
+
 function stopAgy(roomId, requestId) {
   for (const [key, controller] of agyRuns) {
     if (key.startsWith(`${roomId}:`) && (!requestId || key === `${roomId}:${requestId}`)) controller.abort();
@@ -775,8 +873,11 @@ async function studioSend(room, text, data) {
   if (toClaude) {
     if (!room.models.includes('claude')) fail(400, '먼저 Claude를 대화방에 초대하세요. (초대·모델)');
     if (!ready('claude')) fail(400, `${skippedText(['claude'])} 상태라 답할 수 없습니다. 오른쪽 계정 패널을 확인하세요.`);
-    await abortAll(room.id);
+    await abortProviders(room.id, ['claude']);
   }
+  // Designers answer in the chat when agy is available; otherwise through request files.
+  const viaAgy = toDesk && agyState.ready;
+  if (viaAgy) await abortProviders(room.id, ['agy']);
   const explicit = tags.everyone || tags.named || tags.claude.length || tags.agy.length;
   const to = explicit ? [...(toClaude ? ['claude'] : []), ...(toDesk ? ['agy'] : [])] : null;
   const images = saveImages(room, data.images);
@@ -784,7 +885,11 @@ async function studioSend(room, text, data) {
   const job = toClaude ? prepareJob(room, ['claude']) : null;
   room.messages.push(Object.assign(message('user', text), images.length ? { images } : {}, to ? { to } : {}));
   room.updatedAt = Date.now();
-  if (toDesk) {
+  if (viaAgy) {
+    const roleIds = tags.everyone ? designRolesOf(room.concept) : tags.agy;
+    startAgyChat(room, { roleIds, meeting: tags.everyone, exclude: room.messages.at(-1)?.id,
+      ask: tags.everyone ? `전체 회의입니다. 아래 안건에 대해 맡은 직무(${roleIds.map(id => staffRoles[id].title).join(', ')}) 중 할 말이 있는 직무가 **[직무명]** 으로 시작하는 짧은 블록(2~4줄)으로 의견을 주세요. 파일 작업은 필요할 때만 하세요.\n\n안건: ${text}` : text });
+  } else if (toDesk) {
     const picked = tags.everyone ? [designRolesOf(room.concept)] : tags.agy.map(id => [id]);
     for (const roleIds of picked) {
       const meeting = tags.everyone;
@@ -918,6 +1023,8 @@ async function handleCommand(room, { def, target, args }, data) {
   if (def.name === 'clear') {
     const upTo = lastContentId(room);
     for (const provider of targets) room.memory[provider] = { text: '', upTo, at: Date.now() };
+    // The designers' agy conversation starts over too.
+    if (room.studio) { room.agyConversation = null; room.agySeen = upTo; }
     systemNote(room, `${names(targets)}의 이전 대화 맥락을 지웠습니다. 화면의 기록은 그대로이며, 이 시점 이후의 대화부터 참고합니다.`);
   } else if (def.name === 'context') {
     const rows = targets.map(provider => {
@@ -1166,7 +1273,12 @@ async function run(room, order, automatic, consensus, job, options = {}) {
         const { clean, requests } = takeRequests(msg.text, room.concept);
         if (requests.length) {
           msg.text = clean || '디자이너에게 작업을 요청했습니다.';
-          for (const request of requests) createDeskRequest(room, { role: request.role, roleIds: [request.role], ask: request.body, from: 'PD가 정리한 요청' });
+          for (const request of requests) {
+            if (agyState.ready) {
+              systemNote(room, `${staffRoles[room.staff?.claude]?.title || '총괄 PD'}가 ${staffRoles[request.role].title}에게 작업을 요청했습니다.`);
+              startAgyChat(room, { roleIds: [request.role], ask: `총괄 PD가 정리한 요청입니다.\n\n${request.body}` });
+            } else createDeskRequest(room, { role: request.role, roleIds: [request.role], ask: request.body, from: 'PD가 정리한 요청' });
+          }
           sync();
         }
       }
@@ -1448,7 +1560,7 @@ const server = createServer(async (req, res) => {
       sync();
       return reply(res, 201, { id: room.id });
     }
-    const match = path.match(/^\/api\/rooms\/([\w-]+)\/(models|access|approval|send|stop|delete|regenerate|warm|effort|files|open|desk)$/);
+    const match = path.match(/^\/api\/rooms\/([\w-]+)\/(models|access|approval|send|stop|delete|regenerate|warm|effort|files|open|desk|agyallow)$/);
     if (req.method !== 'POST' || !match) fail(404, '페이지를 찾을 수 없습니다.');
     const room = db.rooms.find(item => item.id === match[1]);
     if (!room) fail(404, '대화방을 찾을 수 없습니다.');
@@ -1495,6 +1607,21 @@ const server = createServer(async (req, res) => {
           if (other.view.speaker === speaker && other.view.canApprove) resolveApproval(job, id, true, '자동 승인함');
         }
       }
+      return reply(res, 200, { ok: true });
+    }
+    if (match[2] === 'agyallow') {
+      // Allow the commands agy was refused in a chat reply, and let it carry on.
+      const target = room.messages.find(item => item.id === data.id);
+      if (!target || target.role !== 'agy' || !target.denied?.length) fail(409, '허용할 명령이 없습니다.');
+      if (!agyState.ready) fail(409, '안티그라비티(agy)를 사용할 수 없습니다.');
+      if ((room.access?.agy || 'ask') !== 'ask') fail(409, '이 방의 안티그라비티 권한이 "파일 수정 · 명령은 승인"일 때만 명령을 허용할 수 있습니다.');
+      if (busyProviders(room.id).has('agy')) fail(409, '안티그라비티가 아직 작업 중입니다.');
+      const commands = target.denied;
+      room.agyAllow = [...new Set([...(room.agyAllow || []), ...commands])].slice(-50);
+      delete target.denied;
+      room.messages.push(message('user', `허용한 명령(${commands.join(', ')})으로 하던 작업을 이어서 마무리해 주세요.`));
+      startAgyChat(room, { roleIds: [target.staff || designRolesOf(room.concept)[0]], ask: room.messages.at(-1).text, exclude: room.messages.at(-1).id });
+      sync();
       return reply(res, 200, { ok: true });
     }
     if (match[2] === 'desk') {

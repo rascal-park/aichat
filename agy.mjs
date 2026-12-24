@@ -71,13 +71,15 @@ export async function inspectAgy() {
 // Runs one prompt in `cwd` and resolves with { text, usage, conversationId, error, stopped }.
 // access: 'chat' reads only, 'ask' edits files and runs only the commands in `allow`,
 // 'auto' lets agy's own reviewer decide, 'full' approves everything.
-export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChild, model, effort, access = 'ask', allow = [] } = {}) {
+// conversation: id of an earlier agy conversation to continue. onText(text) gets the reply so far, onTool(label) what agy is doing.
+export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChild, model, effort, access = 'ask', allow = [], conversation, onText, onTool } = {}) {
   const bin = findAgy();
   if (!bin) return Promise.resolve({ text: '', error: 'agy가 설치되어 있지 않습니다.' });
   const rules = allow.filter(item => typeof item === 'string' && item.trim()).map(item => `command(${item.trim()})`);
   const args = ['-p', prompt, '--output-format', 'stream-json',
     ...(access === 'full' ? ['--dangerously-skip-permissions'] : ['--mode', { chat: 'plan', auto: 'auto' }[access] || 'accept-edits']),
     ...(rules.length && (access === 'ask' || access === 'chat') ? ['--settings', JSON.stringify({ permissions: { allow: rules } })] : []),
+    ...(conversation ? ['--conversation', conversation] : []),
     '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
   return new Promise(resolve => {
     let child;
@@ -87,6 +89,7 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
     let buffer = '';
     let stderr = '';
     let text = '';
+    let step = -1;
     let result;
     const denied = [];
     let done = false;
@@ -123,7 +126,14 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
           const command = String(event.step_update.tool_info?.parameters?.CommandLine || '').trim().slice(0, 300);
           if (command && !denied.includes(command)) denied.push(command);
         }
-        else if (event.event === 'step_update' && event.step_update?.step_type === 'agent_response' && typeof event.step_update.text_delta === 'string') text += event.step_update.text_delta;
+        else if (event.event === 'step_update' && event.step_update?.step_type === 'agent_response' && typeof event.step_update.text_delta === 'string') {
+          const update = event.step_update;
+          // A new reply step after tool use starts a new paragraph.
+          if (update.step_index !== step && text && update.text_delta.trim()) text += '\n\n';
+          if (update.text_delta.trim()) step = update.step_index;
+          text += update.text_delta;
+          onText?.(text);
+        } else if (event.event === 'step_update' && event.step_update?.step_type === 'tool' && event.step_update.state === 'ACTIVE') onTool?.(String(event.step_update.tool_name || '').slice(0, 40));
       }
     });
   });

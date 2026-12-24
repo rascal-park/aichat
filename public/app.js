@@ -64,7 +64,7 @@ function roleTable(concept = 'game') {
   for (const [seat, info] of Object.entries(seats)) {
     const card = element('div', `role-card ${seat}`);
     const head = element('div', 'role-head');
-    head.append(avatar(seat), element('strong', '', info.label), element('span', 'staff-tag', seat === 'agy' ? (state.accounts?.agy?.ready ? '디자인 데스크 (agy 자동 연결)' : '디자인 데스크 (파일 주고받기)') : '채팅으로 바로 답변'));
+    head.append(avatar(seat), element('strong', '', info.label), element('span', 'staff-tag', seat === 'agy' ? (state.accounts?.agy?.ready ? '바로 대화 (agy 연결됨)' : '디자인 데스크 (파일 주고받기)') : '채팅으로 바로 답변'));
     card.append(head);
     for (const id of info.roles) {
       const role = staffRole(id);
@@ -326,7 +326,7 @@ function deskUsageCard(current) {
   const head = element('div', 'usage-card-head');
   head.append(avatar('agy'), element('strong', '', '안티그라비티'));
   const agy = state.accounts?.agy;
-  card.append(head, element('p', 'local-quota', agy?.ready ? '디자인 데스크 · agy 자동 연결' : '디자인 데스크 · 파일 주고받기'),
+  card.append(head, element('p', 'local-quota', agy?.ready ? '디자이너 · 바로 대화 (agy)' : '디자인 데스크 · 파일 주고받기'),
     element('p', 'access-line', `이 방의 PC 권한: ${agyAccessOptions[current.access?.agy || 'ask'][0]}`),
     element('p', 'access-line', `작업 중 ${requests.filter(item => item.running).length}건 · 대기 ${count('pending')}건 · 답변 도착 ${count('done')}건`));
   const week = agy?.limits?.week;
@@ -340,7 +340,7 @@ function deskUsageCard(current) {
     if (week.resetsAt) row.append(element('small', 'quota-reset', `${resetFormat.format(week.resetsAt)} 초기화`));
     card.append(row);
   }
-  if (agy?.ready) card.append(element('p', 'unavailable-hint', '요청이 생기면 이 PC의 agy가 프로젝트 폴더에서 바로 처리합니다. 권한은 PC 권한 창에서 바꿉니다. 작업 중에는 승인을 물을 수 없어, 시작할 때 정한 권한으로 실행됩니다.'));
+  if (agy?.ready) card.append(element('p', 'unavailable-hint', '@디자이너로 부르면 이 PC의 agy가 프로젝트 폴더에서 바로 답하고, 방마다 대화를 이어 갑니다. 권한은 PC 권한 창에서 바꿉니다. 작업 중에는 승인을 물을 수 없어, 시작할 때 정한 권한으로 실행됩니다.'));
   else card.append(element('p', 'unavailable-hint', agy?.checked ? `${agy.error || 'agy를 사용할 수 없습니다.'} 지금은 요청서 파일로 주고받습니다.` : 'agy 상태를 확인하는 중입니다.'));
   return card;
 }
@@ -920,6 +920,28 @@ function drawDeskCard(msg, current) {
   return card;
 }
 
+// Commands agy was refused in a reply, with a button to allow them and let it carry on.
+function drawDenied(current, msg) {
+  const box = element('div', 'denied-box');
+  box.append(element('p', 'desk-status', '허용되지 않은 명령이 있어 일부 작업을 못 했습니다.'));
+  const list = element('ul', 'denied-list');
+  for (const command of msg.denied) {
+    const item = element('li');
+    item.append(element('code', '', command));
+    list.append(item);
+  }
+  box.append(list);
+  if ((current.access?.agy || 'ask') === 'ask') {
+    const bar = element('div', 'desk-actions');
+    bar.append(actionButton('primary', '허용하고 이어서 하기', null, async () => {
+      try { await roomPost(current.id, 'agyallow', { id: msg.id }); }
+      catch (error) { alertUser(error.message); }
+    }));
+    box.append(bar);
+  } else box.append(element('p', 'desk-status', 'PC 권한에서 안티그라비티를 "파일 수정 · 명령은 승인"으로 두면 여기서 허용할 수 있습니다.'));
+  return box;
+}
+
 function drawMessage(msg, current) {
   if (msg.kind === 'desk') return drawDeskCard(msg, current);
   if (msg.role === 'system') {
@@ -968,6 +990,7 @@ function drawMessage(msg, current) {
   line.append(bubble, stamp);
   content.append(line);
   messageMeta(msg, content);
+  if (msg.role === 'agy' && msg.denied?.length) content.append(drawDenied(current, msg));
   const actions = messageActions(current, msg);
   if (actions) content.append(actions);
   row.append(content);
