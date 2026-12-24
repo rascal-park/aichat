@@ -57,7 +57,7 @@ function roleTable(concept = 'game') {
   for (const [seat, info] of Object.entries(seats)) {
     const card = element('div', `role-card ${seat}`);
     const head = element('div', 'role-head');
-    head.append(avatar(seat), element('strong', '', info.label), element('span', 'staff-tag', seat === 'agy' ? '디자인 데스크 (파일 주고받기)' : '채팅으로 바로 답변'));
+    head.append(avatar(seat), element('strong', '', info.label), element('span', 'staff-tag', seat === 'agy' ? (state.accounts?.agy?.ready ? '디자인 데스크 (agy 자동 연결)' : '디자인 데스크 (파일 주고받기)') : '채팅으로 바로 답변'));
     card.append(head);
     for (const id of info.roles) {
       const role = staffRole(id);
@@ -318,9 +318,22 @@ function deskUsageCard(current) {
   const card = element('section', 'usage-card');
   const head = element('div', 'usage-card-head');
   head.append(avatar('agy'), element('strong', '', '안티그라비티'));
-  card.append(head, element('p', 'local-quota', '디자인 데스크 · 파일 주고받기'),
-    element('p', 'access-line', `요청 대기 ${count('pending')}건 · 답변 도착 ${count('done')}건`),
-    element('p', 'unavailable-hint', '사용량과 한도는 안티그라비티가 밖으로 제공하지 않아 여기에 표시할 수 없습니다. 안티그라비티 앱에서 확인하세요. 파일 작업의 권한과 승인도 안티그라비티 앱 안에서 처리됩니다.'));
+  const agy = state.accounts?.agy;
+  card.append(head, element('p', 'local-quota', agy?.ready ? '디자인 데스크 · agy 자동 연결' : '디자인 데스크 · 파일 주고받기'),
+    element('p', 'access-line', `작업 중 ${requests.filter(item => item.running).length}건 · 대기 ${count('pending')}건 · 답변 도착 ${count('done')}건`));
+  const week = agy?.limits?.week;
+  if (agy?.ready && Number.isFinite(week?.remaining)) {
+    const row = element('div', 'quota-row');
+    const line = element('div', 'quota-line');
+    line.append(element('span', '', '주간 한도'), element('strong', '', `${number.format(Math.round(week.remaining))}% 남음`));
+    const meter = element('meter', 'quota-meter');
+    meter.max = 100; meter.value = week.remaining; meter.low = 20; meter.high = 55; meter.optimum = 100;
+    row.append(line, meter);
+    if (week.resetsAt) row.append(element('small', 'quota-reset', `${resetFormat.format(week.resetsAt)} 초기화`));
+    card.append(row);
+  }
+  if (agy?.ready) card.append(element('p', 'unavailable-hint', '요청이 생기면 이 PC의 agy가 프로젝트 폴더에서 바로 처리합니다. 파일 수정은 자동 승인되고 터미널 명령은 막혀 있습니다.'));
+  else card.append(element('p', 'unavailable-hint', agy?.checked ? `${agy.error || 'agy를 사용할 수 없습니다.'} 지금은 요청서 파일로 주고받습니다.` : 'agy 상태를 확인하는 중입니다.'));
   return card;
 }
 
@@ -792,22 +805,25 @@ function drawSummary(current, msg) {
 function drawDeskCard(msg, current) {
   const request = current.desk?.requests?.find(item => item.id === msg.deskId);
   const card = element('article', `system-note desk-card ${request?.status || ''}`);
-  const status = { pending: '답변 대기 중 · 안티그라비티가 처리해 답변 파일을 저장하면 여기에 자동으로 나타납니다', done: '답변이 도착했습니다', cancelled: '취소했습니다' }[request?.status] || '';
+  const waiting = request?.running ? '안티그라비티가 작업 중입니다 · 끝나면 여기에 자동으로 나타납니다'
+    : request?.error ? `자동 실행 실패: ${request.error} · 아래 방법으로 직접 전달할 수 있습니다`
+    : '답변 대기 중 · 안티그라비티가 처리해 답변 파일을 저장하면 여기에 자동으로 나타납니다';
+  const status = { pending: waiting, done: request?.how?.startsWith('agy') ? '안티그라비티가 직접 답변했습니다' : '답변이 도착했습니다', cancelled: '취소했습니다' }[request?.status] || '';
   card.append(element('strong', '', `요청서 #${msg.deskId} · ${msg.text}`), element('div', 'desk-status', status));
   if (request?.status === 'pending') {
     const bar = element('div', 'desk-actions');
     bar.append(
-      actionButton('secondary', '안티그라비티에 보낼 문장 복사', 'copy', () => copyText(request.prompt)),
+      ...(request.running ? [] : [actionButton('secondary', '안티그라비티에 보낼 문장 복사', 'copy', () => copyText(request.prompt)),
       actionButton('secondary', '요청서 열기', null, () => openFile(current.id, request.file, false)),
-      actionButton('secondary', '폴더', null, () => openFile(current.id, request.file, true)),
-      actionButton('secondary', '답변 직접 붙여넣기', null, () => {
+      actionButton('secondary', '폴더', null, () => openFile(current.id, request.file, true))]),
+      ...(request.running ? [] : [actionButton('secondary', '답변 직접 붙여넣기', null, () => {
         const text = element('textarea');
         text.rows = 10;
         text.placeholder = '안티그라비티 채팅의 답변을 붙여 넣으세요';
         showDialog(`요청서 #${request.id} 답변 붙여넣기`, '채팅에 올리기', [field('안티그라비티의 답변', text)], async () => {
           await roomPost(current.id, 'desk', { id: request.id, text: text.value });
         });
-      }),
+      })]),
       actionButton('secondary', '취소', null, async () => {
         try { await roomPost(current.id, 'desk', { id: request.id, cancel: true }); }
         catch (error) { alertUser(error.message); }

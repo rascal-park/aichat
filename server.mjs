@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ask, inspectProvider, prewarm, discardWarm, warmQwen, reasoningLevels } from './providers.mjs';
 import { roles as staffRoles, legacy as legacyStaff, concepts as studioConcepts, seatOf, designRolesOf, hasDesk, leadRoleOf, studioInstruction, roleOfWord, catalog as staffCatalog } from './staff.mjs';
 import { takeRequests, writeRequest, readReply } from './desk.mjs';
+import { askAgy, inspectAgy } from './agy.mjs';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 
@@ -72,6 +73,7 @@ function load() {
     room.modelIds ||= {};
     room.effort ||= {};
     room.desk ||= { seq: 0, requests: [] };
+    for (const request of room.desk.requests) delete request.running;
     // Concept rooms compact themselves once an AI has used this many tokens since its last compaction.
     room.autoCompact ||= { on: !!room.studio, tokens: 400000 };
     // Studio rooms: Claude holds the production jobs; the designers sit at the Antigravity desk (desk.mjs).
@@ -185,15 +187,26 @@ function skippedText(list) {
   return list.map(provider => `${labels[provider]}(${unavailable.get(provider)?.reason === 'missing' ? '설치 안 됨' : '로그인 안 됨'})`).join(', ');
 }
 
+// The Antigravity CLI that works the design desk: ready when installed and signed in.
+const agyState = { checked: false, ready: false, error: null, limits: null };
+async function refreshAgy() {
+  const result = await inspectAgy();
+  agyState.checked = true;
+  agyState.ready = !result.error;
+  agyState.error = result.error || null;
+  if (result.limits) agyState.limits = result.limits;
+  publishAccounts();
+}
+
 function accountView() {
-  return Object.fromEntries(providers.map(provider => [provider, {
+  return Object.fromEntries([...providers.map(provider => [provider, {
     models: modelOptions(provider),
     limits: db.limits[provider] || {},
     ...(unavailable.has(provider) ? { unavailable: unavailable.get(provider).reason } : {}),
     ...(provider === 'qwen' ? { local: true } : {}),
     ...(provider === 'gemini' ? { free: true } : {}),
     error: accountErrors[provider],
-  }]));
+  }]), ['agy', { limits: agyState.limits || {}, ready: agyState.ready, checked: agyState.checked, error: agyState.error }]]);
 }
 
 function publishAccounts() {
@@ -211,7 +224,7 @@ function updateLimits(provider, limits, replace = false) {
 function refreshAccounts(force = false) {
   if (accountRefresh) return accountRefresh;
   if (!force && Date.now() - accountCheckedAt < 180000) return Promise.resolve();
-  accountRefresh = Promise.all(providers.map(async provider => {
+  accountRefresh = Promise.all([refreshAgy().catch(console.error), ...providers.map(async provider => {
     const result = await inspectProvider(provider, sandbox, codexState);
     if (result.models) catalog[provider] = result.models;
     if (result.error) {
@@ -223,7 +236,7 @@ function refreshAccounts(force = false) {
     }
     if (result.limits) updateLimits(provider, result.limits, true);
     else publishAccounts();
-  })).finally(() => {
+  })]).finally(() => {
     accountCheckedAt = Date.now();
     accountRefresh = null;
   });
@@ -619,7 +632,51 @@ function createDeskRequest(room, { role, roleIds, ask, from }) {
   room.messages.push(card);
   room.updatedAt = Date.now();
   sync();
+  runAgy(room, room.desk.requests.at(-1));
   return id;
+}
+
+// Hands a request to the Antigravity CLI. One at a time per room, so a meeting does not burn the
+// quota in parallel. If agy is missing or fails, the request stays pending for the file desk.
+const agyRuns = new Map();
+const agyQueues = new Map();
+function runAgy(room, request) {
+  if (!agyState.ready || room.desk?.auto === false) return;
+  const key = `${room.id}:${request.id}`;
+  const controller = new AbortController();
+  agyRuns.set(key, controller);
+  request.running = true;
+  const previous = agyQueues.get(room.id) || Promise.resolve();
+  const task = previous.then(async () => {
+    if (request.status !== 'pending' || controller.signal.aborted) return;
+    sync();
+    const workspace = workspaceFor(room);
+    const prompt = `${request.prompt}\n\n주의: 프로젝트 폴더(${workspace}) 밖의 파일은 읽거나 바꾸지 마세요. 터미널 명령은 쓰지 마세요.`;
+    const result = await askAgy(prompt, { cwd: workspace, signal: controller.signal });
+    if (request.status !== 'pending') return;
+    if (result.stopped) return;
+    // The agent was told to save its answer file; prefer that, else use what it said.
+    const file = readReply(workspace, { ...request }, true);
+    const text = file || result.text;
+    if (text) {
+      deskReply(room, request, text, file ? 'agy-file' : 'agy-cli');
+      if (result.usage) room.messages.at(-1).usage = result.usage;
+    } else request.error = result.error || '안티그라비티가 답변을 남기지 않았습니다.';
+    if (result.error && !text) console.error(`agy: ${result.error}`);
+  }).catch(error => { request.error = String(error.message || error).slice(0, 300); })
+    .finally(() => {
+      request.running = false;
+      agyRuns.delete(key);
+      room.updatedAt = Date.now();
+      sync();
+    });
+  agyQueues.set(room.id, task.catch(() => {}));
+}
+
+function stopAgy(roomId, requestId) {
+  for (const [key, controller] of agyRuns) {
+    if (key.startsWith(`${roomId}:`) && (!requestId || key === `${roomId}:${requestId}`)) controller.abort();
+  }
 }
 
 function deskReply(room, request, text, how) {
@@ -1324,6 +1381,7 @@ const server = createServer(async (req, res) => {
       deleting.add(room.id);
       try {
         await abortAll(room.id);
+        stopAgy(room.id);
         discardWarm(room.id);
         clearRoomRuntime(room.id);
         clearUploads(room.id);
@@ -1366,7 +1424,7 @@ const server = createServer(async (req, res) => {
       // Paste an answer by hand (when the designer answered in the Antigravity chat), or cancel a request.
       const request = room.desk?.requests.find(item => item.id === data.id);
       if (!request || request.status !== 'pending') fail(409, '이미 처리되었거나 없는 요청입니다.');
-      if (data.cancel === true) request.status = 'cancelled';
+      if (data.cancel === true) { request.status = 'cancelled'; stopAgy(room.id, request.id); }
       else {
         const answer = typeof data.text === 'string' ? data.text.trim() : '';
         if (!answer) fail(400, '붙여 넣을 답변을 입력하세요.');
@@ -1628,6 +1686,7 @@ const heartbeat = setInterval(() => {
   if (clients.size) refreshAccounts().catch(console.error);
 }, 15000);
 heartbeat.unref();
+refreshAgy().catch(console.error);
 server.listen(port, host, () => {
   load();
   console.log(`AI Chat  http://${host}:${port}`);

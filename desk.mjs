@@ -89,11 +89,11 @@ function ensureReadme(workspace) {
 }
 
 // The answer file, once it exists and has stopped changing for a moment.
-export function readReply(workspace, request) {
+export function readReply(workspace, request, settled = false) {
   const path = join(outboxDir(workspace), fileName(request.id, request.role));
   if (!existsSync(path)) return null;
   const info = statSync(path);
-  if (!info.isFile() || Date.now() - info.mtimeMs < 2000) return null;
+  if (!info.isFile() || (!settled && Date.now() - info.mtimeMs < 2000)) return null;
   const text = readFileSync(path, 'utf8').slice(0, 60000).trim();
   return text || null;
 }
