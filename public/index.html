@@ -24,6 +24,7 @@
       <nav id="rooms" class="rooms"></nav>
       <div class="sidebar-footer">
         <div class="connection" id="connection" role="status"><i></i><span>연결 중</span></div>
+        <button class="trash-button" id="trash-button" type="button" hidden></button>
         <span class="local" title="이 PC에 대화방 저장">이 PC에 저장</span>
       </div>
     </aside>
@@ -31,15 +32,22 @@
     <main class="chat">
       <header class="chat-header">
         <button class="icon-button back" id="back" aria-label="대화방 목록" data-icon="back"></button>
-        <span class="room-symbol header-symbol" data-icon="chat"></span>
-        <div class="room-title"><h1 id="room-name">대화방</h1><div id="members" class="members"></div></div>
+        <div class="room-title"><h1 id="room-name" title="더블클릭하면 이름을 바꿉니다">대화방</h1><div id="members" class="members"></div></div>
         <div class="header-actions">
-          <button class="secondary invite" id="invite"><span data-icon="invite"></span><span>초대·모델·강도</span></button>
-          <button class="icon-button" id="toggle-theme" aria-label="라이트 모드로 전환" title="라이트 모드로 전환"></button>
-          <button class="icon-button" id="toggle-usage" data-icon="chart" aria-label="계정 사용 한도 보기" aria-controls="usage-panel" aria-expanded="true"></button>
-          <button class="secondary" id="clear-screen" title="화면의 대화만 지웁니다. AI의 맥락과 기록은 그대로입니다">화면 지우기</button>
-          <button class="icon-button" id="export-room" data-icon="download" aria-label="대화 내보내기 (.md)" title="대화 내보내기 (.md)"></button>
-          <button class="icon-button remove-room" id="remove-room" data-icon="trash" aria-label="대화방 삭제" title="대화방 삭제"></button>
+          <button class="secondary header-board" id="toggle-board" aria-pressed="false" title="할 일 · 결정 · 산출물 · 사용량 (Ctrl/⌘+B)"><span data-icon="board"></span><span>보드</span></button>
+          <button class="icon-button" id="toggle-usage" data-icon="chart" aria-label="계정 사용 한도 보기" title="계정 사용 한도" aria-controls="usage-panel" aria-expanded="true"></button>
+          <div class="menu-wrap">
+            <button class="icon-button" id="more-button" data-icon="more" aria-label="더 보기" title="더 보기" aria-haspopup="menu" aria-expanded="false"></button>
+            <div class="more-menu" id="more-menu" role="menu" hidden>
+              <button class="menu-item" id="invite" role="menuitem"><span data-icon="invite"></span><span>참가자·모델·강도</span></button>
+              <button class="menu-item" id="toggle-notify" role="menuitem" aria-pressed="false" title="다른 탭을 보고 있을 때 작업이 끝나거나 승인이 필요하면 알려 줍니다"><span data-icon="bell"></span><span>알림 켜기</span></button>
+              <button class="menu-item" id="toggle-theme" role="menuitem"></button>
+              <button class="menu-item" id="clear-screen" role="menuitem" title="화면의 대화만 지웁니다. AI의 맥락과 기록은 그대로입니다"><span data-icon="clear"></span><span>화면 지우기</span></button>
+              <button class="menu-item" id="export-room" role="menuitem"><span data-icon="download"></span><span>대화 내보내기 (.md)</span></button>
+              <hr>
+              <button class="menu-item danger" id="remove-room" role="menuitem"><span data-icon="trash"></span><span>대화방 삭제</span></button>
+            </div>
+          </div>
         </div>
       </header>
       <section class="thread" id="thread" aria-label="메시지" tabindex="0">
@@ -50,19 +58,23 @@
         <section class="activity-log" id="activity-log" aria-label="작업 내역" hidden></section>
         <div class="activity" id="activity" hidden></div>
         <div class="command-menu" id="command-menu" role="listbox" aria-label="명령어" hidden></div>
-        <div class="composer-tools">
-          <label class="target" id="target-wrap" hidden><span data-icon="at"></span><select id="target" aria-label="답변할 참가자"></select></label>
-          <label class="target effort" id="effort-wrap" hidden title="Qwen 추론 강도: 빠를수록 생각을 짧게 하고 바로 답합니다"><select id="qwen-effort" aria-label="Qwen 추론 강도"><option value="fast">Qwen ⚡ 빠름</option><option value="normal">Qwen 보통</option><option value="deep">Qwen 깊게</option></select></label>
-          <label class="target flow" id="flow-wrap" hidden title="자동: 말투로 판단 · 순차: 앞 AI의 답을 보고 이어서 · 동시: 각자 따로 동시에"><select id="flow" aria-label="답변 방식"><option value="auto">방식 자동</option><option value="sequential">순차 (이어받기)</option><option value="parallel">동시</option></select></label>
-          <button class="secondary pc-access" id="pc-access"><span data-icon="shield"></span>PC 권한</button>
+        <div class="composer-card">
+          <div class="attachments" id="attachments" hidden></div>
+          <form class="composer" id="composer">
+            <textarea rows="1" id="message" maxlength="10000" aria-label="메시지" placeholder="메시지를 입력하세요"></textarea>
+            <div class="composer-bar">
+              <button type="button" class="attach" id="attach" aria-label="이미지 첨부" title="이미지 첨부 (캡처 붙여넣기·끌어다 놓기도 됩니다)" data-icon="clip"></button>
+              <input type="file" id="image-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+              <div class="composer-tools">
+                <button type="button" class="chip pc-access" id="pc-access" title="이 방에서 AI가 PC에서 할 수 있는 일"><span data-icon="shield"></span><span>PC 권한</span></button>
+                <label class="chip target" id="target-wrap" hidden><span data-icon="at"></span><select id="target" aria-label="답변할 참가자"></select></label>
+                <label class="chip target effort" id="effort-wrap" hidden title="Qwen 추론 강도"><select id="qwen-effort" aria-label="Qwen 추론 강도"><option value="fast">Qwen ⚡ 빠름</option><option value="normal">Qwen 보통</option><option value="deep">Qwen 깊게</option></select></label>
+                <label class="chip target flow" id="flow-wrap" hidden title="자동: 말투로 판단 · 순차: 앞 AI의 답을 보고 이어서 · 동시: 각자 따로 동시에"><select id="flow" aria-label="답변 방식"><option value="auto">방식 자동</option><option value="sequential">순차 (이어받기)</option><option value="parallel">동시</option></select></label>
+              </div>
+              <button type="submit" class="send primary" id="send" aria-label="전송" title="전송 (Enter)" data-icon="send" disabled></button>
+            </div>
+          </form>
         </div>
-        <div class="attachments" id="attachments" hidden></div>
-        <form class="composer" id="composer">
-          <button type="button" class="attach" id="attach" aria-label="이미지 첨부" title="이미지 첨부 (캡처 붙여넣기·끌어다 놓기도 됩니다)" data-icon="clip"></button>
-          <input type="file" id="image-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
-          <textarea rows="1" id="message" maxlength="10000" aria-label="메시지" placeholder="메시지를 입력하세요"></textarea>
-          <button type="submit" class="send primary" id="send" aria-label="전송" data-icon="send" disabled></button>
-        </form>
         <div class="composer-hint"><span>@ 지목</span><span>/ 명령어</span><span>Ctrl+V 캡처 붙여넣기</span><span>Enter 전송</span><span>Shift + Enter 줄바꿈</span></div>
       </footer>
     </main>
@@ -73,6 +85,20 @@
       <div class="quota-toolbar"><p class="muted">로그인된 계정의 남은 한도</p><button type="button" class="icon-button" id="refresh-accounts" data-icon="refresh" aria-label="사용 한도 새로고침" title="새로고침"></button></div>
       <div class="usage-cards" id="usage-cards"></div>
     </aside>
+    <aside class="preview-panel" id="board-panel" aria-label="보드" hidden>
+      <div class="preview-head">
+        <strong>보드</strong>
+        <button type="button" class="icon-button" id="board-close" data-icon="close" aria-label="보드 닫기"></button>
+      </div>
+      <div class="preview-tools board-tabs" id="board-tabs">
+        <button type="button" class="secondary" data-tab="tasks">할 일</button>
+        <button type="button" class="secondary" data-tab="decisions">결정</button>
+        <button type="button" class="secondary" data-tab="files">산출물</button>
+        <button type="button" class="secondary" data-tab="usage">사용량</button>
+        <button type="button" class="secondary" data-tab="room">방 관리</button>
+      </div>
+      <div class="preview-body board-body" id="board-body"></div>
+    </aside>
     <aside class="preview-panel" id="preview-panel" aria-label="미리보기" hidden>
       <div class="preview-head">
         <strong id="preview-title"></strong>
@@ -80,6 +106,8 @@
       </div>
       <div class="preview-tools">
         <button type="button" class="secondary" id="preview-phone" aria-pressed="false" title="아이폰 화면 너비로 보기">폰 크기</button>
+        <button type="button" class="secondary" id="preview-back" hidden>← 보드</button>
+        <button type="button" class="secondary" id="preview-pin" aria-pressed="false" title="화면을 눌러 그 위치에 피드백을 남깁니다">피드백 핀</button>
         <button type="button" class="secondary" id="preview-reload">새로고침</button>
         <button type="button" class="secondary" id="preview-open">기본 앱으로</button>
         <button type="button" class="secondary" id="preview-folder">폴더</button>

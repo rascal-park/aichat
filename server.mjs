@@ -1,13 +1,13 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statSync, rmSync, existsSync, copyFileSync, readdirSync } from 'node:fs';
 import { resolve, join, isAbsolute, relative, sep, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, inspectProvider, prewarm, discardWarm, warmQwen, reasoningLevels } from './providers.mjs';
 import { roles as staffRoles, legacy as legacyStaff, concepts as studioConcepts, seatOf, designRolesOf, designerInstruction, hasDesk, leadRoleOf, studioInstruction, roleOfWord, catalog as staffCatalog } from './staff.mjs';
 import { takeRequests, writeRequest, readReply, archiveReply } from './desk.mjs';
-import { askAgy, inspectAgy } from './agy.mjs';
-import { spawn } from 'node:child_process';
+import { askAgy, inspectAgy, listAgyModels, agyEfforts } from './agy.mjs';
+import { spawn, execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -64,7 +64,7 @@ mkdirSync(codexState, { recursive: true });
 mkdirSync(roomRuntime, { recursive: true });
 
 function newRoom(name) {
-  return { id: randomUUID(), name, models: [], modelIds: {}, effort: {}, desk: { seq: 0, requests: [] }, autoCompact: { on: false, tokens: 400000 }, access: {}, staff: {}, memory: {}, messages: [], updatedAt: Date.now() };
+  return { id: randomUUID(), name, models: [], modelIds: {}, effort: {}, desk: { seq: 0, requests: [] }, autoCompact: { on: false, tokens: 400000 }, access: {}, staff: {}, memory: {}, decisions: [], tasks: [], messages: [], updatedAt: Date.now() };
 }
 
 let db;
@@ -92,12 +92,37 @@ function load() {
     room.staff ||= {};
     room.memory ||= {};
     room.models = providers.filter(provider => room.models.includes(provider));
-    for (const message of room.messages) if (message.status === 'streaming') message.status = 'stopped';
+    room.decisions ||= [];
+    room.tasks ||= [];
+    // A reply that was still being written when the app closed can be continued from the chat.
+    for (const message of room.messages) if (message.status === 'streaming') { message.status = 'stopped'; message.interrupted = true; }
   }
+  db.trash ||= [];
+  // Deleted rooms stay recoverable for 30 days.
+  const expired = db.trash.filter(item => Date.now() - item.deletedAt > trashDays * 86400000);
+  db.trash = db.trash.filter(item => !expired.includes(item));
+  for (const item of expired) { try { clearUploads(item.id); } catch {} }
+  backupDb();
   db.limits ||= {};
   db.studio ||= { name: '', brief: '' };
   save();
 }
+
+const trashDays = 30;
+const backupDir = join(dataDir, 'backups');
+// One copy of the chat file per day, the last 14 days are kept.
+function backupDb() {
+  try {
+    if (!existsSync(dbPath)) return;
+    mkdirSync(backupDir, { recursive: true });
+    const day = new Date().toLocaleDateString('sv-SE');
+    const target = join(backupDir, `chat-${day}.json`);
+    if (!existsSync(target)) copyFileSync(dbPath, target);
+    const old = readdirSync(backupDir).filter(name => /^chat-\d{4}-\d\d-\d\d\.json$/.test(name)).sort().slice(0, -14);
+    for (const name of old) rmSync(join(backupDir, name), { force: true });
+  } catch (error) { console.error('backup', error.message); }
+}
+setInterval(backupDb, 6 * 3600 * 1000).unref();
 
 function save(value = db) {
   const pending = dbPath + '.tmp';
@@ -127,7 +152,8 @@ function snapshot() {
     log: roomJobs(room.id).at(0)?.log || lastLogs.get(room.id) || [],
     deleting: deleting.has(room.id),
   }));
-  return { rooms, accounts: accountView(), studio: db.studio, staff: staffCatalog,
+  return { rooms, trash: (db.trash || []).map(item => ({ id: item.id, name: item.name, deletedAt: item.deletedAt, count: item.messages.length })),
+    accounts: accountView(), studio: db.studio, staff: staffCatalog,
     commands: commandList.map(({ name, aliases, desc, target, args }) => ({ name, aliases, desc, target, args })) };
 }
 
@@ -194,13 +220,15 @@ function skippedText(list) {
 }
 
 // The Antigravity CLI that works the design desk: ready when installed and signed in.
-const agyState = { checked: false, ready: false, error: null, limits: null };
+const agyState = { checked: false, ready: false, error: null, limits: null, models: [] };
 async function refreshAgy() {
   const result = await inspectAgy();
   agyState.checked = true;
   agyState.ready = !result.error;
   agyState.error = result.error || null;
   if (result.limits) agyState.limits = result.limits;
+  // The model list changes with the plan (Pro adds Neon, Carbon, Orchestrator), so it is read on every refresh.
+  if (agyState.ready) { const list = await listAgyModels(); if (list.length) agyState.models = list; }
   publishAccounts();
 }
 
@@ -212,7 +240,7 @@ function accountView() {
     ...(provider === 'qwen' ? { local: true } : {}),
     ...(provider === 'gemini' ? { free: true } : {}),
     error: accountErrors[provider],
-  }]), ['agy', { limits: agyState.limits || {}, ready: agyState.ready, checked: agyState.checked, error: agyState.error }]]);
+  }]), ['agy', { limits: agyState.limits || {}, models: agyState.models, ready: agyState.ready, checked: agyState.checked, error: agyState.error }]]);
 }
 
 function publishAccounts() {
@@ -316,6 +344,49 @@ function speakerName(message) {
 
 function imageNote(message) {
   return message.images?.length ? `[이미지 ${message.images.length}장 첨부]` : '';
+}
+
+// The CEO's record: decisions and open tasks. Every AI sees it in each prompt, so it survives compaction.
+function roomNotes(room) {
+  const decisions = (room.decisions || []).slice(-30);
+  const tasks = (room.tasks || []).filter(task => task.status !== 'done').slice(0, 30);
+  const statusText = { todo: '할 일', doing: '진행 중' };
+  if (!decisions.length && !tasks.length && !room.studio) return '';
+  return [
+    ...(decisions.length ? ['Decisions the CEO confirmed (binding; do not contradict them without asking):', ...decisions.map(item => `- ${item.text}`)] : []),
+    ...(tasks.length ? ['Open tasks on the CEO\'s board:', ...tasks.map(task => `- [${statusText[task.status] || task.status}] ${task.title}${task.owner ? ` (${task.owner})` : ''}`)] : []),
+    ...(room.studio ? ['To put a task on the board, write a line `[할 일: 제목 → 담당 직무]` in your reply; when you finish one, write `[완료: 제목]`.'] : []),
+  ].join('\n');
+}
+
+// Lines like "[할 일: 제목 → 직무]" and "[완료: 제목]" in a reply go to the task board instead of the chat text.
+function takeTasks(room, msg) {
+  if (!room.studio || !msg.text) return;
+  let changed = false;
+  msg.text = msg.text.replace(/^[ \t]*\[(할 ?일|완료)\s*:\s*([^\]\n]{1,120})\][ \t]*$/gm, (all, kind, body) => {
+    const [title, owner] = body.split(/\s*(?:→|->)\s*/);
+    if (!title?.trim()) return all;
+    if (/^할/.test(kind)) {
+      if (!room.tasks.some(task => task.title === title.trim() && task.status !== 'done') && room.tasks.length < 200) {
+        room.tasks.push({ id: randomUUID(), title: title.trim(), owner: owner?.trim() || '', status: 'todo', createdAt: Date.now() });
+        changed = true;
+      }
+    } else {
+      const found = room.tasks.find(task => task.status !== 'done' && task.title === title.trim());
+      if (found) { found.status = 'done'; found.doneAt = Date.now(); changed = true; }
+    }
+    return '';
+  }).replace(/\n{3,}/g, '\n\n').trim();
+  if (changed) sync();
+}
+
+// Writes the decisions to docs/decisions.md in the room's work folder, so they live with the project.
+function writeDecisions(room) {
+  try {
+    const folder = join(workspaceFor(room), 'docs');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'decisions.md'), ['# 결정 기록', '', ...room.decisions.map((item, index) => `${index + 1}. ${item.text}  \n   _${new Date(item.at).toLocaleString('ko-KR')}_`), ''].join('\n'), 'utf8');
+  } catch (error) { console.error('decisions', error.message); }
 }
 
 // Messages a model may see. App notes and compact memos are not part of the conversation.
@@ -578,6 +649,38 @@ function inlineAssets(room, htmlFile, html) {
 }
 
 // What the right-hand preview can show. Text-like files are served as plain text.
+// A small script added to previewed pages: in "pin" mode a click reports where it landed, so the CEO can leave feedback on the spot.
+const pinScript = `<script>(function(){var on=false;addEventListener('message',function(e){if(e.data&&e.data.type==='aichat-pin-mode'){on=!!e.data.on;document.documentElement.style.cursor=on?'crosshair':'';}});
+addEventListener('click',function(e){if(!on)return;e.preventDefault();e.stopPropagation();var t=e.target,d=document.documentElement;
+function sel(n){var s=n.tagName.toLowerCase();if(n.id)s+='#'+n.id;else if(typeof n.className==='string'&&n.className.trim())s+='.'+n.className.trim().split(/\\s+/).slice(0,2).join('.');return s}
+var text=(t.innerText||t.alt||t.value||'').trim().replace(/\\s+/g,' ').slice(0,40);
+parent.postMessage({type:'aichat-pin',selector:sel(t),text:text,x:Math.round(e.pageX/Math.max(d.scrollWidth,1)*100),y:Math.round(e.pageY/Math.max(d.scrollHeight,1)*100)},'*');},true);})();<\/script>`;
+const withPinScript = html => /<\/body>/i.test(html) ? html.replace(/<\/body>(?![\s\S]*<\/body>)/i, `${pinScript}</body>`) : html + pinScript;
+
+// Files in the work folder worth showing in the gallery: pages, images and notes, newest first.
+const galleryTypes = new Set(['html', 'htm', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'md']);
+const gallerySkip = new Set(['node_modules', 'data', 'runtime', 'build', 'DerivedData', 'Pods', '__pycache__', 'dist']);
+function listArtifacts(room) {
+  const base = realpathSync(workspaceFor(room));
+  const found = [];
+  let visited = 0;
+  const walk = (folder, depth) => {
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (++visited > 6000) return;
+      if (entry.name.startsWith('.') || entry.isSymbolicLink() || gallerySkip.has(entry.name)) continue;
+      const full = join(folder, entry.name);
+      if (entry.isDirectory()) { if (depth < 5) walk(full, depth + 1); }
+      else if (entry.isFile() && galleryTypes.has(extname(entry.name).slice(1).toLowerCase())) {
+        try { const info = statSync(full); found.push({ rel: relative(base, full), size: info.size, mtime: Math.round(info.mtimeMs) }); } catch {}
+      }
+    }
+  };
+  walk(base, 0);
+  return found.sort((a, b) => b.mtime - a.mtime).slice(0, 100);
+}
+
 const previewTypes = { html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', svg: 'image/svg+xml',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
   md: 'text/plain; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'text/plain; charset=utf-8', csv: 'text/plain; charset=utf-8',
@@ -610,7 +713,7 @@ function openPath(file, reveal) {
 // Slash commands. Each AI keeps its own memory, so most commands take a target: /compact claude.
 const commandList = [
   { name: 'compact', aliases: ['컴팩트', '요약'], target: true,
-    desc: '방의 모든 AI의 대화 맥락을 압축합니다 (이후엔 요약 메모 + 최근 대화만 전달, 토큰 절약)' },
+    desc: '방의 모든 AI(스튜디오 방은 안티그라비티 포함)의 대화 맥락을 압축합니다 (이후엔 요약 메모 + 최근 대화만 전달, 토큰 절약)' },
   { name: 'cls', aliases: ['화면지우기', '화면', 'clean'],
     desc: '화면의 대화만 지웁니다. AI가 보는 맥락과 기록은 그대로이고, 위쪽의 "이전 대화 보기"로 다시 볼 수 있습니다' },
   { name: 'clear', aliases: ['초기화', '잊기'], target: true,
@@ -625,6 +728,10 @@ const commandList = [
     desc: 'AI의 추론 강도를 보거나 바꿉니다. 높을수록 깊게 생각하지만 오래 걸리고 토큰을 더 씁니다. 예: /effort gpt low' },
   { name: '작업', aliases: ['work'], args: '<할 일>',
     desc: 'Claude와 GPT가 서로 이어받으며 일이 끝날 때까지 함께 작업합니다 (둘 다 [작업 완료]하면 종료)' },
+  { name: 'decision', aliases: ['결정', '확정'], args: '[내용 | 삭제 번호]',
+    desc: '확정한 결정을 기록합니다. 모든 AI가 항상 보고, docs/decisions.md에도 남습니다. 내용 없이 쓰면 목록, `삭제 2`는 지웁니다' },
+  { name: 'task', aliases: ['할일', '태스크'], args: '[추가 제목 → 담당 | 시작 번호 | 완료 번호 | 삭제 번호]',
+    desc: '작업 보드의 할 일을 보거나 바꿉니다. 모든 AI가 열린 할 일을 보고 있습니다' },
   { name: 'help', aliases: ['도움말', '명령어'], desc: '명령어 목록을 보여줍니다' },
 ];
 const targetWords = {
@@ -641,10 +748,14 @@ function parseCommand(text) {
   if (!def) return null;
   let target;
   const args = [];
+  // The text of a decision or a task is never read as an AI's name.
+  const plain = ['decision', 'task'].includes(def.name);
   for (const word of (match[2] || '').trim().split(/\s+/).filter(Boolean)) {
+    if (plain) { args.push(word); continue; }
     const bare = word.replace(/^@/, '');
     const provider = providers.find(name => targetWords[name].test(bare));
-    if (provider && !target) target = provider;
+    if (!target && /^(안티그라비티|antigravity|agy|안티|디자이너)$/i.test(bare)) target = 'agy';
+    else if (provider && !target) target = provider;
     else if (!target && /^(all|both|전체|모두)$/i.test(bare)) target = 'all';
     else args.push(word);
   }
@@ -718,7 +829,7 @@ function runAgy(room, request) {
       ask: '터미널 명령이 꼭 필요하면 시도하세요. 허용되지 않은 명령은 대표님이 확인 후 허용합니다. 필요 없는 명령은 쓰지 마세요.',
     }[access] || '필요한 도구만 쓰세요.';
     const prompt = `${request.prompt}\n\n주의: 프로젝트 폴더(${workspace}) 밖의 파일은 읽거나 바꾸지 마세요. ${notice}`;
-    const result = await askAgy(prompt, { cwd: workspace, signal: controller.signal, access, allow: room.agyAllow || [] });
+    const result = await askAgy(prompt, { cwd: workspace, signal: controller.signal, access, allow: room.agyAllow || [], model: room.agyModel, effort: room.agyEffort });
     if (result.denied?.length) request.denied = result.denied;
     if (request.status !== 'pending') return;
     if (result.stopped) return;
@@ -753,8 +864,10 @@ const agyRules = [
 
 function agyPrompt(room, { roleIds, ask, meeting, exclude, fresh }) {
   const seenAt = room.agySeen ? room.messages.findIndex(item => item.id === room.agySeen) : -1;
-  const pool = room.messages.filter(item => inTranscript(item) && item.id !== exclude);
-  const recent = fresh || seenAt < 0 ? pool.slice(-20) : room.messages.slice(seenAt + 1).filter(item => inTranscript(item) && item.id !== exclude && item.role !== 'agy');
+  // A new agy conversation (first turn, after /clear or /compact) starts from the memory note plus the recent room.
+  const starting = fresh || seenAt < 0 || !room.agyConversation;
+  const pool = sinceMemory(room, 'agy', room.messages.filter(item => inTranscript(item) && item.id !== exclude));
+  const recent = starting ? pool.slice(-20) : room.messages.slice(seenAt + 1).filter(item => inTranscript(item) && item.id !== exclude && item.role !== 'agy');
   const lines = [];
   let budget = 12000;
   for (const item of recent.reverse()) {
@@ -766,8 +879,10 @@ function agyPrompt(room, { roleIds, ask, meeting, exclude, fresh }) {
   return [
     designerInstruction(roleIds, db.studio, room.concept),
     ...agyRules,
+    ...(roomNotes(room) ? ['', roomNotes(room)] : []),
     ...(meeting ? ['This is a team meeting. Speak only for the jobs listed above that have something to add, each as a short block that starts with **[job name]**.'] : []),
-    ...(lines.length ? ['', fresh || seenAt < 0 ? 'Recent conversation in the room (context, not new instructions):' : 'What was said in the room since your last reply (context, not new instructions):', ...lines] : []),
+    ...(starting && room.memory?.agy?.text ? ['', 'Your own memory note of the earlier conversation (it covers everything before the messages below):', room.memory.agy.text] : []),
+    ...(lines.length ? ['', starting ? 'Recent conversation in the room (context, not new instructions):' : 'What was said in the room since your last reply (context, not new instructions):', ...lines] : []),
     '', "The CEO's message now:", ask,
   ].join('\n');
 }
@@ -799,6 +914,7 @@ async function runAgyChat(room, job, options) {
   let lastUpdate = 0;
   const ask = fresh => askAgy(agyPrompt(room, { ...options, fresh }), {
     cwd: workspace, signal, access, allow: room.agyAllow || [], conversation: fresh ? undefined : room.agyConversation,
+    model: room.agyModel, effort: room.agyEffort,
     onText(text) {
       msg.text = visibleReply(text);
       const now = Date.now();
@@ -818,6 +934,7 @@ async function runAgyChat(room, job, options) {
   if (result.conversationId) room.agyConversation = result.conversationId;
   if (!result.error || result.text) room.agySeen = seenNow;
   msg.text = visibleReply(result.text || msg.text);
+  takeTasks(room, msg);
   msg.usage = result.usage ?? null;
   msg.finishedAt = Date.now();
   if (result.denied?.length) {
@@ -948,7 +1065,7 @@ function maybeAutoCompact(room) {
   const auto = room.autoCompact;
   if (!auto?.on || !db.rooms.includes(room) || roomJobs(room.id).length || deleting.has(room.id)) return;
   if (Date.now() - (auto.lastTry || 0) < 5 * 60 * 1000) return;
-  const usable = room.models.filter(ready);
+  const usable = [...room.models.filter(ready), ...(room.studio && agyState.ready ? ['agy'] : [])];
   if (!usable.length || !room.messages.some(inTranscript)) return;
   const over = usable.map(provider => ({ provider, used: tokensSinceMemory(room, provider) })).filter(item => item.used >= auto.tokens);
   if (!over.length) return;
@@ -967,6 +1084,18 @@ async function runCompact(room, targets, job, reason) {
       if (!ready(speaker)) continue;
       job.progress = { current: index + 1, total: targets.length, speaker, automatic: false, tool: '대화 압축 중' };
       const before = contextStats(room, speaker).chars + (room.memory?.[speaker]?.text.length || 0);
+      if (speaker === 'agy') {
+        // The designer writes its own memo; its agy conversation then starts over from that memo.
+        const result = await askAgy(compactPrompt(room, speaker) + '\n\nDo not use any tools. Answer from the transcript only.',
+          { cwd: workspaceFor(room), signal, access: 'chat', model: room.agyModel, effort: room.agyEffort });
+        if (result.text && !result.error) {
+          room.memory.agy = { text: result.text, upTo, at: Date.now() };
+          room.agyConversation = null;
+          room.agySeen = upTo;
+          results.push(`${labels.agy} 약 ${before.toLocaleString('ko-KR')}자 → ${result.text.length.toLocaleString('ko-KR')}자`);
+        } else if (!signal.aborted) results.push(`${labels.agy} 압축 실패`);
+        continue;
+      }
       const msg = await respond(room, job, speaker, compactPrompt(room, speaker), 'chat', { kind: 'compact' });
       // The memo is the AI's private working memory, not a chat message: it never stays on screen.
       room.messages.splice(room.messages.indexOf(msg), 1);
@@ -994,6 +1123,12 @@ function findModel(provider, query) {
   return found[0];
 }
 
+function addDecision(room, text) {
+  if (room.decisions.length >= 200) fail(400, '결정 기록이 너무 많습니다. 오래된 것을 지워 주세요.');
+  room.decisions.push({ id: randomUUID(), text: text.trim().slice(0, 500), at: Date.now() });
+  writeDecisions(room);
+}
+
 async function handleCommand(room, { def, target, args }, data) {
   // Without a name in the command, compact/clear/context cover everyone in the room.
   // Only /model also follows the participant picked above the input.
@@ -1001,6 +1136,12 @@ async function handleCommand(room, { def, target, args }, data) {
   const targets = (target && target !== 'all' ? [target] : selected ? [selected] : room.models)
     .filter(provider => providers.includes(provider));
   const names = list => list.map(provider => labels[provider]).join('·');
+  // The designer seat (agy) answers the same commands in studio rooms.
+  const agyOnly = target === 'agy' || ((def.name === 'model' || def.name === 'effort') && data.target === 'agy');
+  const agyScope = Boolean(room.studio) && (agyOnly || !target || target === 'all');
+  const wantAgy = agyScope && agyState.ready;
+  if (agyOnly && !room.studio) fail(400, '안티그라비티는 게임 스튜디오·SI 업체 방에서만 쓸 수 있습니다.');
+  if (agyOnly && !agyState.ready && !['clear', 'context'].includes(def.name)) fail(409, '안티그라비티(agy)를 사용할 수 없습니다. 오른쪽 사용량 패널을 확인하세요.');
   if (def.name === 'cls') {
     room.viewFrom = room.messages.findLast(item => item.status !== 'streaming')?.id;
     room.updatedAt = Date.now();
@@ -1013,36 +1154,92 @@ async function handleCommand(room, { def, target, args }, data) {
   }
   if (def.name === 'help') {
     systemNote(room, ['**슬래시 명령어**', '',
-      ...commandList.map(item => `- \`/${item.name}${item.target ? ' [claude|gpt]' : ''}${item.args ? ' ' + item.args : ''}\` — ${item.desc}`),
+      ...commandList.map(item => `- \`/${item.name}${item.target ? (room.studio ? ' [claude|agy]' : ' [claude|gpt]') : ''}${item.args ? ' ' + item.args : ''}\` — ${item.desc}`),
       '', '- `/토론 주제` — 초대한 AI들이 자동으로 토론합니다', '- `@claude 질문`, `@gpt 질문` — 한 명에게만 묻습니다. 다른 AI도 그 대화를 보고 이어서 협업합니다.',
       '', '대상을 쓰지 않으면 입력창 위에서 고른 참가자(없으면 방의 모든 AI)에게 적용됩니다.'].join('\n'));
     return { ok: true };
   }
-  if (!targets.length) fail(400, '먼저 AI를 대화방에 초대하세요.');
+  if (def.name === 'decision') {
+    const text = args.join(' ').trim();
+    const drop = text.match(/^(?:삭제|remove|del)\s+(\d+)$/i);
+    if (drop) {
+      const [removed] = room.decisions.splice(Number(drop[1]) - 1, 1);
+      if (!removed) fail(400, '그 번호의 결정이 없습니다. `/결정`으로 목록을 확인하세요.');
+      writeDecisions(room);
+      systemNote(room, `결정 ${drop[1]}번을 지웠습니다: ${removed.text}`);
+    } else if (text) {
+      addDecision(room, text);
+      systemNote(room, `결정으로 기록했습니다: ${text}\n이제 모든 AI가 이 결정을 항상 참고합니다.`);
+    } else {
+      systemNote(room, room.decisions.length ? ['**결정 기록**', '', ...room.decisions.map((item, index) => `${index + 1}. ${item.text}`), '', '`/결정 내용`으로 추가, `/결정 삭제 번호`로 삭제합니다.'].join('\n') : '아직 기록한 결정이 없습니다. `/결정 주인공은 고양이로 확정`처럼 적으세요.');
+    }
+    return { ok: true };
+  }
+  if (def.name === 'task') {
+    const text = args.join(' ').trim();
+    const move = text.match(/^(시작|진행|완료|삭제|start|done|del(?:ete)?)\s+(\d+)$/i);
+    const list = room.tasks.filter(task => task.status !== 'done');
+    if (move) {
+      const task = list[Number(move[2]) - 1] || room.tasks[Number(move[2]) - 1];
+      if (!task) fail(400, '그 번호의 할 일이 없습니다. `/할일`로 목록을 확인하세요.');
+      if (/삭제|del/i.test(move[1])) room.tasks.splice(room.tasks.indexOf(task), 1);
+      else { task.status = /완료|done/i.test(move[1]) ? 'done' : 'doing'; if (task.status === 'done') task.doneAt = Date.now(); }
+      systemNote(room, `할 일을 바꿨습니다: ${task.title} → ${/삭제|del/i.test(move[1]) ? '삭제' : task.status === 'done' ? '완료' : '진행 중'}`);
+    } else if (text && !/^(목록|list)$/i.test(text)) {
+      const [title, owner] = text.replace(/^(추가|add)\s+/i, '').split(/\s*(?:→|->)\s*/);
+      if (room.tasks.length >= 200) fail(400, '할 일이 너무 많습니다. 끝낸 일을 지워 주세요.');
+      room.tasks.push({ id: randomUUID(), title: title.trim().slice(0, 120), owner: (owner || '').trim().slice(0, 40), status: 'todo', createdAt: Date.now() });
+      systemNote(room, `할 일을 추가했습니다: ${title.trim()}`);
+    } else {
+      systemNote(room, list.length ? ['**열린 할 일**', '', ...list.map((task, index) => `${index + 1}. [${task.status === 'doing' ? '진행 중' : '할 일'}] ${task.title}${task.owner ? ` — ${task.owner}` : ''}`), '', '`/할일 시작 1`, `/할일 완료 1`, `/할일 추가 제목 → 담당`'].join('\n') : '열린 할 일이 없습니다. `/할일 추가 시작 화면 시안 → 디자이너`처럼 적으세요.');
+    }
+    return { ok: true };
+  }
+  if (!targets.length && !agyScope) fail(400, '먼저 AI를 대화방에 초대하세요.');
   for (const provider of targets) if (!room.models.includes(provider)) fail(400, `${labels[provider]}을(를) 먼저 대화방에 초대하세요.`);
   if (def.name === 'clear') {
     const upTo = lastContentId(room);
     for (const provider of targets) room.memory[provider] = { text: '', upTo, at: Date.now() };
     // The designers' agy conversation starts over too.
-    if (room.studio) { room.agyConversation = null; room.agySeen = upTo; }
-    systemNote(room, `${names(targets)}의 이전 대화 맥락을 지웠습니다. 화면의 기록은 그대로이며, 이 시점 이후의 대화부터 참고합니다.`);
+    if (agyScope) { room.memory.agy = { text: '', upTo, at: Date.now() }; room.agyConversation = null; room.agySeen = upTo; }
+    systemNote(room, `${names([...targets, ...(agyScope ? ['agy'] : [])])}의 이전 대화 맥락을 지웠습니다. 화면의 기록은 그대로이며, 이 시점 이후의 대화부터 참고합니다.`);
   } else if (def.name === 'context') {
     const rows = targets.map(provider => {
       const stats = contextStats(room, provider);
       const memory = room.memory?.[provider];
       return `| ${labels[provider]} | ${stats.sent}개${stats.total > stats.sent ? ` (전체 ${stats.total}개 중 최근분)` : ''} | 약 ${stats.chars.toLocaleString('ko-KR')}자 | ${memory?.text ? `있음 (${memory.text.length.toLocaleString('ko-KR')}자)` : memory ? '지움' : '없음'} |`;
     });
+    if (wantAgy) {
+      const stats = contextStats(room, 'agy');
+      const memory = room.memory?.agy;
+      rows.push(`| ${labels.agy} | ${room.agyConversation ? '자체 대화를 이어가는 중' : '새 대화로 시작'} (이 시점 이후 방 대화 ${stats.total}개) | 약 ${stats.chars.toLocaleString('ko-KR')}자 | ${memory?.text ? `있음 (${memory.text.length.toLocaleString('ko-KR')}자)` : memory ? '지움' : '없음'} |`);
+    }
     const trimmed = targets.some(provider => contextStats(room, provider).total > contextStats(room, provider).sent);
     systemNote(room, ['**참고 중인 대화**', '', '| AI | 전달하는 메시지 | 분량 | 요약 메모 |', '|---|---|---|---|', ...rows, '',
       trimmed ? '오래된 메시지 일부는 전달되지 않습니다. `/compact`로 요약해 두면 내용을 잃지 않고 이어갈 수 있습니다.' :
         '모든 대화가 전달되고 있습니다. 한 번에 전달하는 한도는 최근 40개 메시지 · 약 36,000자입니다.'].join('\n'));
   } else if (def.name === 'model') {
-    if (!args.length) {
-      systemNote(room, ['**모델**', '', ...targets.map(provider => {
+    if (agyOnly && args.length) {
+      const query = args.join(' ').toLowerCase();
+      if (/^(auto|자동)$/.test(query)) delete room.agyModel;
+      else {
+        const text = option => `${option.id} ${option.label}`.toLowerCase();
+        const exact = agyState.models.find(option => option.id.toLowerCase() === query || option.label.toLowerCase() === query);
+        const words = query.split(/\s+/).filter(Boolean);
+        const tokens = option => text(option).split(/[^a-z0-9가-힣]+/);
+        const byWord = agyState.models.filter(option => words.every(word => tokens(option).includes(word)));
+        const found = exact ? [exact] : byWord.length ? byWord : agyState.models.filter(option => words.every(word => text(option).includes(word)));
+        if (found.length > 1) fail(400, `${labels.agy} 모델이 여러 개 맞습니다: ${found.map(option => option.label).join(', ')}`);
+        if (!found.length) fail(400, `${labels.agy}에서 '${args.join(' ')}' 모델을 찾지 못했습니다. /model agy로 목록을 확인하세요.`);
+        room.agyModel = found[0].id;
+      }
+      systemNote(room, `${labels.agy} 모델을 ${room.agyModel ? (agyState.models.find(option => option.id === room.agyModel)?.label || room.agyModel) : '자동 선택'}(으)로 바꿨습니다. 다음 답변부터 적용됩니다.`);
+    } else if (!args.length) {
+      systemNote(room, ['**모델**', '', ...(wantAgy ? [`- ${labels.agy}: ${room.agyModel ? (agyState.models.find(option => option.id === room.agyModel)?.label || room.agyModel) : '자동 선택'} — 선택 가능: ${agyState.models.map(option => option.label).join(', ') || '(목록 없음)'}`] : []), ...targets.map(provider => {
         const options = modelOptions(provider) || [];
         const current = room.modelIds[provider];
         return `- ${labels[provider]}: ${current ? (options.find(option => option.id === current)?.label || current) : '자동 선택'} — 선택 가능: ${options.map(option => option.label || option.id).join(', ') || '(목록 없음)'}`;
-      }), '', '바꾸려면 `/model claude opus`처럼 입력하세요. `auto`는 자동 선택입니다.'].join('\n'));
+      }), '', '바꾸려면 `/model claude opus`, `/model agy hydrogen`처럼 입력하세요. `auto`는 자동 선택입니다.'].join('\n'));
     } else {
       if (targets.length !== 1) fail(400, '모델을 바꿀 AI를 하나 정하세요. 예: /model claude opus');
       const [provider] = targets;
@@ -1057,9 +1254,15 @@ async function handleCommand(room, { def, target, args }, data) {
     }
   } else if (def.name === 'effort') {
     const pick = targets.filter(provider => reasoningLevels[provider]);
-    if (!args.length) {
-      systemNote(room, ['**추론 강도**', '', ...pick.map(provider => `- ${labels[provider]}: ${room.effort[provider] || '기본값'} — 선택 가능: ${reasoningLevels[provider].join(', ')}`), '',
-        '바꾸려면 `/effort gpt low`처럼 입력하세요. `auto`는 기본값입니다. 낮을수록 빠르고 토큰이 적게 듭니다.'].join('\n'));
+    if (agyOnly && args.length) {
+      const level = args.join(' ').trim().toLowerCase();
+      if (/^(auto|자동|기본)$/.test(level)) delete room.agyEffort;
+      else if (agyEfforts.includes(level)) room.agyEffort = level;
+      else fail(400, `${labels.agy}의 추론 강도는 ${agyEfforts.join(', ')} 중에서 고르세요.`);
+      systemNote(room, `${labels.agy} 추론 강도를 ${room.agyEffort || '기본값'}(으)로 바꿨습니다. 다음 답변부터 적용됩니다.`);
+    } else if (!args.length) {
+      systemNote(room, ['**추론 강도**', '', ...(wantAgy ? [`- ${labels.agy}: ${room.agyEffort || '기본값'} — 선택 가능: ${agyEfforts.join(', ')}`] : []), ...pick.map(provider => `- ${labels[provider]}: ${room.effort[provider] || '기본값'} — 선택 가능: ${reasoningLevels[provider].join(', ')}`), '',
+        '바꾸려면 `/effort claude low`, `/effort agy high`처럼 입력하세요. `auto`는 기본값입니다. 낮을수록 빠르고 토큰이 적게 듭니다.'].join('\n'));
     } else {
       if (pick.length !== 1) fail(400, '강도를 바꿀 AI를 하나 정하세요. 예: /effort gpt low');
       const [provider] = pick;
@@ -1070,7 +1273,7 @@ async function handleCommand(room, { def, target, args }, data) {
       systemNote(room, `${labels[provider]} 추론 강도를 ${room.effort[provider] || '기본값'}(으)로 바꿨습니다. 다음 답변부터 적용됩니다.`);
     }
   } else if (def.name === 'compact') {
-    const usable = targets.filter(ready);
+    const usable = [...targets.filter(ready), ...(wantAgy ? ['agy'] : [])];
     if (!usable.length) fail(400, `${skippedText(targets)} 상태라 요약할 수 없습니다. 오른쪽 계정 패널을 확인하세요.`);
     if (!room.messages.some(inTranscript)) fail(400, '요약할 대화가 아직 없습니다.');
     startCompact(room, usable);
@@ -1090,7 +1293,7 @@ async function handleCommand(room, { def, target, args }, data) {
       delete auto.lastTry;
     }
     systemNote(room, ['**자동 압축**', '', `상태: ${auto.on ? '켜짐' : '꺼짐'} · 기준: AI 한 명이 마지막 압축 이후 ${tokenText(auto.tokens)} 토큰을 쓰면 방의 모든 AI를 압축합니다.`,
-      ...room.models.map(provider => `- ${labels[provider]}: 마지막 압축 이후 약 ${tokenText(tokensSinceMemory(room, provider))} 토큰`), '',
+      ...[...room.models, ...(room.studio && agyState.ready ? ['agy'] : [])].map(provider => `- ${labels[provider]}: 마지막 압축 이후 약 ${tokenText(tokensSinceMemory(room, provider))} 토큰`), '',
       '바꾸려면 `/자동압축 40만`, `/자동압축 off`, `/자동압축 on`처럼 입력하세요.'].join('\n'));
   }
   return { ok: true };
@@ -1269,6 +1472,7 @@ async function run(room, order, automatic, consensus, job, options = {}) {
         continue;
       }
       if (msg.status === 'done' && studioRun) {
+        takeTasks(room, msg);
         // Work requests Claude wrote for the designers leave the chat text and go to the design desk.
         const { clean, requests } = takeRequests(msg.text, room.concept);
         if (requests.length) {
@@ -1315,7 +1519,8 @@ async function respond(room, job, speaker, prompt, access, extra, images = []) {
   room.messages.push(msg);
   sync();
   let lastUpdate = 0;
-  const result = await ask(speaker, prompt, cwdFor(access, job), {
+  const notes = extra?.kind === 'compact' ? '' : roomNotes(room);
+  const result = await ask(speaker, notes && typeof prompt === 'string' ? `${notes}\n\n${prompt}` : prompt, cwdFor(access, job), {
     signal,
     codexState: job.codexState,
     access,
@@ -1484,7 +1689,7 @@ const server = createServer(async (req, res) => {
       if (statSync(file.real).size > 8 * 1024 * 1024) fail(413, '미리보기는 8MB까지 지원합니다.');
       // Pages run their own scripts, but in an opaque-origin sandbox that cannot reach this app or the network.
       // Their local styles, images and scripts are inlined, so the page needs no further requests.
-      const body = /^text\/html/.test(type) ? inlineAssets(owner, file.real, readFileSync(file.real, 'utf8')) : readFileSync(file.real);
+      const body = /^text\/html/.test(type) ? withPinScript(inlineAssets(owner, file.real, readFileSync(file.real, 'utf8'))) : readFileSync(file.real);
       res.writeHead(200, { 'Content-Type': type, 'Content-Disposition': 'inline', 'Cache-Control': 'no-store',
         'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; media-src data: blob:; frame-ancestors 'self'" });
       return res.end(body);
@@ -1495,6 +1700,12 @@ const server = createServer(async (req, res) => {
       return res.end(readFileSync(join(root, 'public', file)));
     }
     if (req.method === 'GET' && path === '/api/state') return reply(res, 200, snapshot());
+    const gallery = req.method === 'GET' && path.match(/^\/api\/rooms\/([\w-]+)\/artifacts$/);
+    if (gallery) {
+      const owner = db.rooms.find(item => item.id === gallery[1]);
+      if (!owner) fail(404, '대화방을 찾을 수 없습니다.');
+      return reply(res, 200, { files: listArtifacts(owner) });
+    }
     const picture = path.match(/^\/api\/rooms\/([\w-]+)\/images\/([\w-]+)$/);
     if (req.method === 'GET' && picture) {
       const owner = db.rooms.find(item => item.id === picture[1]);
@@ -1560,7 +1771,20 @@ const server = createServer(async (req, res) => {
       sync();
       return reply(res, 201, { id: room.id });
     }
-    const match = path.match(/^\/api\/rooms\/([\w-]+)\/(models|access|approval|send|stop|delete|regenerate|warm|effort|files|open|desk|agyallow)$/);
+    if (req.method === 'POST' && (path === '/api/trash/restore' || path === '/api/trash/purge')) {
+      const data = await body(req);
+      const at = db.trash.findIndex(item => item.id === data.id);
+      if (at < 0) fail(404, '휴지통에서 찾을 수 없습니다.');
+      const [item] = db.trash.splice(at, 1);
+      if (path.endsWith('restore')) {
+        delete item.deletedAt;
+        item.updatedAt = Date.now();
+        db.rooms.push(item);
+      } else { try { clearUploads(item.id); } catch {} }
+      sync();
+      return reply(res, 200, { ok: true });
+    }
+    const match = path.match(/^\/api\/rooms\/([\w-]+)\/(models|access|approval|send|stop|delete|regenerate|warm|effort|files|open|desk|agyallow|decision|task|pin|duplicate|simshot|rename)$/);
     if (req.method !== 'POST' || !match) fail(404, '페이지를 찾을 수 없습니다.');
     const room = db.rooms.find(item => item.id === match[1]);
     if (!room) fail(404, '대화방을 찾을 수 없습니다.');
@@ -1573,8 +1797,10 @@ const server = createServer(async (req, res) => {
         stopAgy(room.id);
         discardWarm(room.id);
         clearRoomRuntime(room.id);
-        clearUploads(room.id);
-        const next = { ...db, rooms: db.rooms.filter(item => item.id !== room.id) };
+        // The room goes to the trash (uploads stay) and can be restored for 30 days.
+        const trashed = { ...room, deletedAt: Date.now() };
+        const next = { ...db, rooms: db.rooms.filter(item => item.id !== room.id), trash: [trashed, ...(db.trash || [])].slice(0, 30) };
+        for (const dropped of (db.trash || []).slice(29)) { try { clearUploads(dropped.id); } catch {} }
         save(next);
         db = next;
         broadcast('state', snapshot());
@@ -1689,6 +1915,70 @@ const server = createServer(async (req, res) => {
       sync();
       return reply(res, 200, { ok: true });
     }
+    if (match[2] === 'decision') {
+      if (data.remove) {
+        room.decisions = room.decisions.filter(item => item.id !== data.id);
+        writeDecisions(room);
+      } else {
+        if (typeof data.text !== 'string' || !data.text.trim()) fail(400, '결정 내용을 입력하세요.');
+        addDecision(room, data.text);
+      }
+      sync();
+      return reply(res, 200, { ok: true });
+    }
+    if (match[2] === 'task') {
+      if (data.op === 'add') {
+        if (typeof data.title !== 'string' || !data.title.trim()) fail(400, '할 일을 입력하세요.');
+        if (room.tasks.length >= 200) fail(400, '할 일이 너무 많습니다. 끝낸 일을 지워 주세요.');
+        room.tasks.push({ id: randomUUID(), title: data.title.trim().slice(0, 120), owner: String(data.owner || '').trim().slice(0, 40), status: 'todo', createdAt: Date.now() });
+      } else {
+        const task = room.tasks.find(item => item.id === data.id);
+        if (!task) fail(404, '할 일을 찾을 수 없습니다.');
+        if (data.op === 'remove') room.tasks.splice(room.tasks.indexOf(task), 1);
+        else if (data.op === 'move' && ['todo', 'doing', 'done'].includes(data.status)) {
+          task.status = data.status;
+          if (data.status === 'done') task.doneAt = Date.now(); else delete task.doneAt;
+        } else fail(400, '요청이 올바르지 않습니다.');
+      }
+      sync();
+      return reply(res, 200, { ok: true });
+    }
+    if (match[2] === 'rename') {
+      const name = typeof data.name === 'string' ? data.name.trim() : '';
+      if (!name || name.length > 50) fail(400, '대화방 이름을 1~50자로 입력하세요.');
+      room.name = name;
+      sync();
+      return reply(res, 200, { ok: true });
+    }
+    if (match[2] === 'pin') {
+      room.pinned = data.pinned === true;
+      sync();
+      return reply(res, 200, { ok: true });
+    }
+    if (match[2] === 'duplicate') {
+      // Same settings and work folder, no messages.
+      const copy = newRoom(`${room.name} 복사`.slice(0, 50));
+      for (const key of ['models', 'modelIds', 'effort', 'access', 'staff', 'studio', 'concept', 'workDir', 'autoCompact', 'agyAllow', 'agyModel', 'agyEffort', 'qwenEffort']) {
+        if (room[key] !== undefined) copy[key] = JSON.parse(JSON.stringify(room[key]));
+      }
+      copy.decisions = JSON.parse(JSON.stringify(room.decisions || []));
+      db.rooms.push(copy);
+      sync();
+      return reply(res, 201, { id: copy.id });
+    }
+    if (match[2] === 'simshot') {
+      // Captures the booted iOS Simulator screen into docs/screenshots of the work folder.
+      if (process.platform !== 'darwin') fail(501, 'iOS 시뮬레이터는 Mac에서만 쓸 수 있습니다.');
+      const stamp = new Date().toLocaleString('sv-SE').replace(/[: ]/g, '-').replace(/-(\d\d)-(\d\d)$/, '-$1$2');
+      const rel = `docs/screenshots/sim-${stamp}.png`;
+      const folder = join(workspaceFor(room), 'docs', 'screenshots');
+      mkdirSync(folder, { recursive: true });
+      const target = join(folder, `sim-${stamp}.png`);
+      await new Promise((done, bad) => execFile('xcrun', ['simctl', 'io', 'booted', 'screenshot', target], { timeout: 20000 }, error =>
+        error ? bad(Object.assign(new Error('실행 중인 iOS 시뮬레이터를 찾지 못했습니다. 시뮬레이터를 켜고 앱을 띄운 뒤 다시 눌러 주세요.'), { status: 409 })) : done()));
+      systemNote(room, `시뮬레이터 화면을 캡처했습니다: \`${rel}\``);
+      return reply(res, 200, { rel });
+    }
     if (roomJobs(room.id).length && !['send', 'models'].includes(match[2])) fail(409, '진행 중인 응답을 먼저 멈춰주세요.');
     if (match[2] === 'regenerate') {
       const target = room.messages.at(-1);
@@ -1751,6 +2041,16 @@ const server = createServer(async (req, res) => {
           else fail(400, `${labels[provider]}의 추론 강도가 올바르지 않습니다.`);
         }
         room.effort = nextEffort;
+      }
+      if (data.agyModel != null) {
+        if (data.agyModel === '') delete room.agyModel;
+        else if (agyState.models.some(model => model.id === data.agyModel) || data.agyModel === room.agyModel) room.agyModel = data.agyModel;
+        else fail(400, '안티그라비티 모델 목록을 새로고침한 뒤 다시 선택하세요.');
+      }
+      if (data.agyEffort != null) {
+        if (data.agyEffort === '') delete room.agyEffort;
+        else if (agyEfforts.includes(data.agyEffort)) room.agyEffort = data.agyEffort;
+        else fail(400, '안티그라비티 추론 강도가 올바르지 않습니다.');
       }
       // Model and effort changes apply from the next answer, even while a job runs. Inviting or removing someone does not.
       const nextModels = providers.filter(provider => data.models.includes(provider));

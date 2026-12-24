@@ -138,3 +138,14 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
     });
   });
 }
+
+export const agyEfforts = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+// Models `agy models` lists: "id<TAB>label" per line.
+export async function listAgyModels() {
+  const bin = findAgy();
+  if (!bin) return [];
+  const result = await run(bin, ['models']);
+  return result.out.split(/\r?\n/).map(line => line.split('\t').map(cell => cell.trim()))
+    .filter(cells => cells.length >= 2 && /^[\w.-]+$/.test(cells[0]) && cells[1]).map(([id, label]) => ({ id, label }));
+}
