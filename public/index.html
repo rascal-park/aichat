@@ -73,6 +73,19 @@
       <div class="quota-toolbar"><p class="muted">로그인된 계정의 남은 한도</p><button type="button" class="icon-button" id="refresh-accounts" data-icon="refresh" aria-label="사용 한도 새로고침" title="새로고침"></button></div>
       <div class="usage-cards" id="usage-cards"></div>
     </aside>
+    <aside class="preview-panel" id="preview-panel" aria-label="미리보기" hidden>
+      <div class="preview-head">
+        <strong id="preview-title"></strong>
+        <button type="button" class="icon-button" id="preview-close" data-icon="close" aria-label="미리보기 닫기"></button>
+      </div>
+      <div class="preview-tools">
+        <button type="button" class="secondary" id="preview-phone" aria-pressed="false" title="아이폰 화면 너비로 보기">폰 크기</button>
+        <button type="button" class="secondary" id="preview-reload">새로고침</button>
+        <button type="button" class="secondary" id="preview-open">기본 앱으로</button>
+        <button type="button" class="secondary" id="preview-folder">폴더</button>
+      </div>
+      <div class="preview-body" id="preview-body"></div>
+    </aside>
   </div>
 
   <dialog id="dialog"><form id="dialog-form">

@@ -1,11 +1,11 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statSync, rmSync, existsSync } from 'node:fs';
-import { resolve, join, isAbsolute, relative, sep } from 'node:path';
+import { resolve, join, isAbsolute, relative, sep, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, inspectProvider, prewarm, discardWarm, warmQwen, reasoningLevels } from './providers.mjs';
 import { roles as staffRoles, legacy as legacyStaff, concepts as studioConcepts, seatOf, designRolesOf, hasDesk, leadRoleOf, studioInstruction, roleOfWord, catalog as staffCatalog } from './staff.mjs';
-import { takeRequests, writeRequest, readReply } from './desk.mjs';
+import { takeRequests, writeRequest, readReply, archiveReply } from './desk.mjs';
 import { askAgy, inspectAgy } from './agy.mjs';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -524,6 +524,59 @@ function resolveInWorkspace(room, input) {
   } catch { return null; }
 }
 
+// Replaces a page's local stylesheets, images, fonts and scripts with their contents. Only files
+// inside the work folder are read, each up to 3MB and 12MB together; anything else is left as is.
+const assetTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
+  ico: 'image/x-icon', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf' };
+function inlineAssets(room, htmlFile, html) {
+  let budget = 12 * 1024 * 1024;
+  const local = (from, ref) => {
+    const clean = String(ref).trim().split(/[?#]/)[0];
+    if (!clean || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(clean)) return null;
+    const found = resolveInWorkspace(room, join(dirname(from), decodeURIComponent(clean).replace(/^\//, '')));
+    if (!found || found.directory || statSync(found.real).size > 3 * 1024 * 1024 || statSync(found.real).size > budget) return null;
+    budget -= statSync(found.real).size;
+    return found.real;
+  };
+  const dataUrl = (from, ref) => {
+    const file = local(from, ref);
+    const type = file && assetTypes[extname(file).slice(1).toLowerCase()];
+    return type ? `data:${type};base64,${readFileSync(file).toString('base64')}` : null;
+  };
+  const cssText = (from, text) => text.replace(/url\(\s*(["']?)([^)"']+)\1\s*\)/gi, (all, quote, ref) => {
+    const data = dataUrl(from, ref);
+    return data ? `url("${data}")` : all;
+  });
+  // Attribute value of a tag, quoted or not.
+  const attr = (tag, name) => { const m = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')); return m && (m[1] ?? m[2] ?? m[3]); };
+  const setAttr = (tag, name, value) => tag.replace(new RegExp(`(\\b${name}\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^\\s>]+)`, 'i'), (all, head) => `${head}"${value}"`);
+  return html
+    .replace(/<link\b[^>]*>/gi, tag => {
+      if (!/^stylesheet$/i.test((attr(tag, 'rel') || '').trim())) return tag;
+      const ref = attr(tag, 'href');
+      const file = ref && local(htmlFile, ref);
+      return file && extname(file).toLowerCase() === '.css' ? `<style>${cssText(file, readFileSync(file, 'utf8')).replace(/<\/style/gi, '<\\/style')}</style>` : tag;
+    })
+    .replace(/<img\b[^>]*>/gi, tag => {
+      const ref = attr(tag, 'src');
+      const data = ref && dataUrl(htmlFile, ref);
+      return data ? setAttr(tag, 'src', data) : tag;
+    })
+    .replace(/<script\b([^>]*)>\s*<\/script>/gi, (all, attrs) => {
+      const ref = attr(attrs, 'src');
+      const file = ref && local(htmlFile, ref);
+      if (!file || !/\.m?js$/i.test(file)) return all;
+      return `<script${attrs.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '')}>${readFileSync(file, 'utf8').replace(/<\/script/gi, '<\\/script')}</script>`;
+    })
+    .replace(/style\s*=\s*(["'])(.*?)\1/gi, (all, quote, css) => /url\(/i.test(css) ? `style=${quote}${cssText(htmlFile, css)}${quote}` : all);
+}
+
+// What the right-hand preview can show. Text-like files are served as plain text.
+const previewTypes = { html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', svg: 'image/svg+xml',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  md: 'text/plain; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'text/plain; charset=utf-8', csv: 'text/plain; charset=utf-8',
+  css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', yml: 'text/plain; charset=utf-8', yaml: 'text/plain; charset=utf-8' };
+
 // Plain documents, images and source files open in their default app. Anything that could run
 // (apps, scripts, installers) and any other file type is only shown in the file manager.
 const openable = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'pdf', 'txt', 'md', 'json', 'csv', 'log', 'html', 'css',
@@ -646,13 +699,21 @@ function runAgy(room, request) {
   const controller = new AbortController();
   agyRuns.set(key, controller);
   request.running = true;
+  delete request.error;
+  delete request.denied;
   const previous = agyQueues.get(room.id) || Promise.resolve();
   const task = previous.then(async () => {
     if (request.status !== 'pending' || controller.signal.aborted) return;
     sync();
     const workspace = workspaceFor(room);
-    const prompt = `${request.prompt}\n\n주의: 프로젝트 폴더(${workspace}) 밖의 파일은 읽거나 바꾸지 마세요. 터미널 명령은 쓰지 마세요.`;
-    const result = await askAgy(prompt, { cwd: workspace, signal: controller.signal });
+    const access = room.access?.agy || 'ask';
+    const notice = {
+      chat: '이 방은 읽기 전용입니다. 파일을 만들거나 고치지 말고 답변 본문에 결과를 쓰세요.',
+      ask: '터미널 명령이 꼭 필요하면 시도하세요. 허용되지 않은 명령은 대표님이 확인 후 허용합니다. 필요 없는 명령은 쓰지 마세요.',
+    }[access] || '필요한 도구만 쓰세요.';
+    const prompt = `${request.prompt}\n\n주의: 프로젝트 폴더(${workspace}) 밖의 파일은 읽거나 바꾸지 마세요. ${notice}`;
+    const result = await askAgy(prompt, { cwd: workspace, signal: controller.signal, access, allow: room.agyAllow || [] });
+    if (result.denied?.length) request.denied = result.denied;
     if (request.status !== 'pending') return;
     if (result.stopped) return;
     // The agent was told to save its answer file; prefer that, else use what it said.
@@ -1297,9 +1358,25 @@ const server = createServer(async (req, res) => {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   try {
     const expectedHost = `${host}:${port}`;
+    const path = new URL(req.url, `http://${expectedHost}`).pathname;
     if (req.headers.host !== expectedHost || (req.headers.origin && req.headers.origin !== `http://${expectedHost}`) ||
       req.headers['sec-fetch-site'] === 'cross-site') fail(403, '로컬 앱에서만 사용할 수 있습니다.');
-    const path = new URL(req.url, `http://${expectedHost}`).pathname;
+    const preview = req.method === 'GET' && path.match(/^\/api\/rooms\/([\w-]+)\/preview\/(.+)$/);
+    if (preview) {
+      const owner = db.rooms.find(item => item.id === preview[1]);
+      let wanted;
+      try { wanted = decodeURIComponent(preview[2]); } catch { wanted = ''; }
+      const file = owner && resolveInWorkspace(owner, wanted);
+      const type = file && !file.directory && previewTypes[extname(file.real).slice(1).toLowerCase()];
+      if (!type) fail(404, '미리볼 수 없는 파일입니다.');
+      if (statSync(file.real).size > 8 * 1024 * 1024) fail(413, '미리보기는 8MB까지 지원합니다.');
+      // Pages run their own scripts, but in an opaque-origin sandbox that cannot reach this app or the network.
+      // Their local styles, images and scripts are inlined, so the page needs no further requests.
+      const body = /^text\/html/.test(type) ? inlineAssets(owner, file.real, readFileSync(file.real, 'utf8')) : readFileSync(file.real);
+      res.writeHead(200, { 'Content-Type': type, 'Content-Disposition': 'inline', 'Cache-Control': 'no-store',
+        'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; media-src data: blob:; frame-ancestors 'self'" });
+      return res.end(body);
+    }
     if (req.method === 'GET' && assets.has(path)) {
       const [file, mime] = assets.get(path);
       res.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8` });
@@ -1423,6 +1500,19 @@ const server = createServer(async (req, res) => {
     if (match[2] === 'desk') {
       // Paste an answer by hand (when the designer answered in the Antigravity chat), or cancel a request.
       const request = room.desk?.requests.find(item => item.id === data.id);
+      if (data.allow === true) {
+        // Allow the commands agy was refused, then run the same request again.
+        if (!request?.denied?.length || request.running) fail(409, '허용할 명령이 없습니다.');
+        if (!agyState.ready) fail(409, '안티그라비티(agy)를 사용할 수 없습니다.');
+        if ((room.access?.agy || 'ask') !== 'ask') fail(409, '이 방의 안티그라비티 권한이 "파일 수정 · 명령 승인"일 때만 명령을 허용할 수 있습니다.');
+        room.agyAllow = [...new Set([...(room.agyAllow || []), ...request.denied])].slice(-50);
+        if (request.status === 'done') archiveReply(workspaceFor(room), request);
+        request.status = 'pending';
+        delete request.doneAt;
+        runAgy(room, request);
+        sync();
+        return reply(res, 200, { ok: true });
+      }
       if (!request || request.status !== 'pending') fail(409, '이미 처리되었거나 없는 요청입니다.');
       if (data.cancel === true) { request.status = 'cancelled'; stopAgy(room.id, request.id); }
       else {
@@ -1499,9 +1589,13 @@ const server = createServer(async (req, res) => {
       if (!data.access || !pcProviders.every(provider => accessModes.includes(data.access[provider]))) {
         fail(400, '각 모델의 PC 접근 권한을 선택하세요.');
       }
+      if (data.access.agy != null && !accessModes.includes(data.access.agy)) fail(400, '안티그라비티 권한이 올바르지 않습니다.');
+      if (data.agyAllow != null && (!Array.isArray(data.agyAllow) || data.agyAllow.length > 50 ||
+        data.agyAllow.some(item => typeof item !== 'string' || item.length > 300))) fail(400, '허용할 명령 목록이 올바르지 않습니다.');
       const workDir = data.workDir ? getFolder(data.workDir) : undefined;
       room.workDir = workDir;
-      room.access = Object.fromEntries(pcProviders.map(provider => [provider, data.access[provider]]));
+      room.access = Object.fromEntries([...pcProviders, ...(data.access.agy != null ? ['agy'] : [])].map(provider => [provider, data.access[provider]]));
+      if (data.agyAllow) room.agyAllow = [...new Set(data.agyAllow.map(item => item.trim()).filter(Boolean))];
       sync();
       return reply(res, 200, { ok: true });
     }

@@ -2,7 +2,8 @@
 // `agy -p` runs one prompt without a terminal UI, using the same Google account and quota as the
 // Antigravity app. The room's work folder is its working directory and file edits are auto-approved
 // (`--mode accept-edits`). Terminal commands still need approval, which a headless run cannot give,
-// so they are refused. `--dangerously-skip-permissions` is never used.
+// so they are refused unless the room allows them. `--dangerously-skip-permissions` is only used
+// when the room's Antigravity permission is set to full.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -68,10 +69,15 @@ export async function inspectAgy() {
 }
 
 // Runs one prompt in `cwd` and resolves with { text, usage, conversationId, error, stopped }.
-export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChild, model, effort } = {}) {
+// access: 'chat' reads only, 'ask' edits files and runs only the commands in `allow`,
+// 'auto' lets agy's own reviewer decide, 'full' approves everything.
+export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChild, model, effort, access = 'ask', allow = [] } = {}) {
   const bin = findAgy();
   if (!bin) return Promise.resolve({ text: '', error: 'agy가 설치되어 있지 않습니다.' });
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--mode', 'accept-edits',
+  const rules = allow.filter(item => typeof item === 'string' && item.trim()).map(item => `command(${item.trim()})`);
+  const args = ['-p', prompt, '--output-format', 'stream-json',
+    ...(access === 'full' ? ['--dangerously-skip-permissions'] : ['--mode', { chat: 'plan', auto: 'auto' }[access] || 'accept-edits']),
+    ...(rules.length && (access === 'ask' || access === 'chat') ? ['--settings', JSON.stringify({ permissions: { allow: rules } })] : []),
     '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
   return new Promise(resolve => {
     let child;
@@ -82,6 +88,7 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
     let stderr = '';
     let text = '';
     let result;
+    const denied = [];
     let done = false;
     const finish = detail => {
       if (done) return;
@@ -92,7 +99,7 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
       const response = typeof result?.response === 'string' ? result.response.trim() : text.trim();
       const failure = signal?.aborted ? undefined : detail ?? (result?.status && result.status !== 'SUCCESS' ? readable(result.error || result.status) : undefined);
       const usage = result?.usage ? { input: result.usage.input_tokens || 0, output: result.usage.output_tokens || 0 } : undefined;
-      resolve({ text: response, usage, conversationId: result?.conversation_id,
+      resolve({ text: response, usage, conversationId: result?.conversation_id, ...(denied.length ? { denied } : {}),
         ...(failure ? { error: failure } : {}), ...(signal?.aborted ? { stopped: true } : {}) });
     };
     const abort = () => finish();
@@ -111,6 +118,11 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
         let event;
         try { event = JSON.parse(line); } catch { continue; }
         if (event.event === 'result') result = event.result;
+        else if (event.event === 'step_update' && event.step_update?.step_type === 'tool' && event.step_update.state === 'ERROR' &&
+          /permission/i.test(JSON.stringify(event.step_update.tool_info?.error || ''))) {
+          const command = String(event.step_update.tool_info?.parameters?.CommandLine || '').trim().slice(0, 300);
+          if (command && !denied.includes(command)) denied.push(command);
+        }
         else if (event.event === 'step_update' && event.step_update?.step_type === 'agent_response' && typeof event.step_update.text_delta === 'string') text += event.step_update.text_delta;
       }
     });

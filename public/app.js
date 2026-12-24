@@ -40,6 +40,13 @@ const accessOptions = {
   auto: ['나 대신 승인', '지원되는 작업은 모델의 자동 검토가 판단합니다. 직접 승인이 필요한 요청은 여기에 표시합니다.'],
   full: ['전체 권한', '현재 PC 계정 권한으로 파일을 변경하거나 명령을 실행할 수 있습니다.'],
 };
+// Antigravity (agy) runs headless, so it cannot ask while it works. The mode is fixed when a request starts.
+const agyAccessOptions = {
+  chat: ['읽기만', '파일을 고치지 않고 답변만 합니다. 명령도 실행하지 않습니다.'],
+  ask: ['파일 수정 · 명령은 승인', '파일은 바로 고치고, 터미널 명령은 아래 허용 목록에 있는 것만 실행합니다. 거부된 명령은 요청 카드에서 허용하고 다시 실행할 수 있습니다.'],
+  auto: ['나 대신 승인', '안티그라비티의 자동 검토가 파일 수정과 명령을 판단합니다.'],
+  full: ['전체 권한', '모든 도구를 묻지 않고 승인합니다. 신뢰하는 프로젝트에서만 쓰세요.'],
+};
 const $ = id => document.getElementById(id);
 // The studio (staff.mjs): Claude holds the production jobs, the designers sit at the Antigravity desk.
 const staffRole = id => state.staff?.roles?.[id] || state.staff?.roles?.[state.staff?.legacy?.[id]];
@@ -320,6 +327,7 @@ function deskUsageCard(current) {
   head.append(avatar('agy'), element('strong', '', '안티그라비티'));
   const agy = state.accounts?.agy;
   card.append(head, element('p', 'local-quota', agy?.ready ? '디자인 데스크 · agy 자동 연결' : '디자인 데스크 · 파일 주고받기'),
+    element('p', 'access-line', `이 방의 PC 권한: ${agyAccessOptions[current.access?.agy || 'ask'][0]}`),
     element('p', 'access-line', `작업 중 ${requests.filter(item => item.running).length}건 · 대기 ${count('pending')}건 · 답변 도착 ${count('done')}건`));
   const week = agy?.limits?.week;
   if (agy?.ready && Number.isFinite(week?.remaining)) {
@@ -332,7 +340,7 @@ function deskUsageCard(current) {
     if (week.resetsAt) row.append(element('small', 'quota-reset', `${resetFormat.format(week.resetsAt)} 초기화`));
     card.append(row);
   }
-  if (agy?.ready) card.append(element('p', 'unavailable-hint', '요청이 생기면 이 PC의 agy가 프로젝트 폴더에서 바로 처리합니다. 파일 수정은 자동 승인되고 터미널 명령은 막혀 있습니다.'));
+  if (agy?.ready) card.append(element('p', 'unavailable-hint', '요청이 생기면 이 PC의 agy가 프로젝트 폴더에서 바로 처리합니다. 권한은 PC 권한 창에서 바꿉니다. 작업 중에는 승인을 물을 수 없어, 시작할 때 정한 권한으로 실행됩니다.'));
   else card.append(element('p', 'unavailable-hint', agy?.checked ? `${agy.error || 'agy를 사용할 수 없습니다.'} 지금은 요청서 파일로 주고받습니다.` : 'agy 상태를 확인하는 중입니다.'));
   return card;
 }
@@ -644,12 +652,71 @@ async function openFile(roomId, path, reveal) {
   try { await roomPost(roomId, 'open', { path, reveal }); }
   catch (error) { alertUser(error.message); }
 }
+// ---- Right-hand preview ----
+let previewFile = null; // { roomId, rel, phone, nonce }
+const previewKinds = { html: 'frame', htm: 'frame', svg: 'frame', png: 'frame', jpg: 'frame', jpeg: 'frame', gif: 'frame', webp: 'frame',
+  md: 'markdown', txt: 'text', json: 'text', csv: 'text', css: 'text', js: 'text', yml: 'text', yaml: 'text' };
+const previewKind = path => previewKinds[String(path).split('.').pop().toLowerCase()];
+const previewUrl = (roomId, rel) => `/api/rooms/${roomId}/preview/${rel.split('/').map(encodeURIComponent).join('/')}`;
+
+function openPreview(roomId, rel) {
+  previewFile = { roomId, rel, phone: previewFile?.phone ?? /\.html?$/.test(rel), nonce: Date.now() };
+  renderPreview();
+}
+function closePreview() { previewFile = null; renderPreview(); }
+// Switching rooms closes the preview (it belongs to one room's folder).
+function syncPreviewRoom() { if (previewFile && previewFile.roomId !== activeId) closePreview(); }
+
+async function renderPreview() {
+    workspace.classList.toggle('preview-open', !!previewFile);
+  $('preview-panel').hidden = !previewFile;
+  if (!previewFile) return;
+  const { roomId, rel, phone, nonce } = previewFile;
+  $('preview-title').textContent = rel;
+  $('preview-title').title = rel;
+  $('preview-phone').setAttribute('aria-pressed', phone);
+  $('preview-phone').hidden = previewKind(rel) !== 'frame';
+  const body = $('preview-body');
+  body.classList.toggle('phone', phone);
+  const kind = previewKind(rel);
+  const url = previewUrl(roomId, rel);
+  if (kind === 'frame') {
+    const frame = element('iframe');
+    // The server answers with a CSP `sandbox` header, so the page has no origin of its own: it cannot read this
+    // app's data or call its API, and it has no network access.
+    frame.title = rel;
+    frame.src = `${url}?v=${nonce}`;
+    body.replaceChildren(frame);
+    return;
+  }
+  body.replaceChildren(element('p', 'preview-note', '불러오는 중…'));
+  try {
+    const response = await fetch(`${url}?v=${nonce}`);
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || '파일을 열 수 없습니다.');
+    const text = (await response.text()).slice(0, 200000);
+    if (!previewFile || previewFile.nonce !== nonce) return;
+    if (kind === 'markdown') {
+      const box = element('div', 'md');
+      box.append(renderMarkdown(text));
+      body.replaceChildren(box);
+      linkifyFiles(box, roomId);
+    } else body.replaceChildren(element('pre', '', text));
+  } catch (error) {
+    if (previewFile?.nonce === nonce) body.replaceChildren(element('p', 'preview-note', error.message));
+  }
+}
+
 function fileLink(roomId, path, label, directory) {
   const anchor = element('a', 'file-link');
   anchor.href = '#';
   anchor.title = `${path}\n눌러서 열기`;
   anchor.append(element('span', 'file-name', label));
-  anchor.onclick = event => { event.preventDefault(); openFile(roomId, path, false); };
+  anchor.onclick = event => {
+    event.preventDefault();
+    const rel = fileCache.get(`${roomId}\n${path}`)?.rel;
+    if (rel && !directory && previewKind(rel)) openPreview(roomId, rel);
+    else openFile(roomId, path, false);
+  };
   const reveal = element('button', 'file-reveal', directory ? '열기' : '폴더');
   reveal.type = 'button';
   reveal.title = '파일 관리자에서 보기';
@@ -810,6 +877,26 @@ function drawDeskCard(msg, current) {
     : '답변 대기 중 · 안티그라비티가 처리해 답변 파일을 저장하면 여기에 자동으로 나타납니다';
   const status = { pending: waiting, done: request?.how?.startsWith('agy') ? '안티그라비티가 직접 답변했습니다' : '답변이 도착했습니다', cancelled: '취소했습니다' }[request?.status] || '';
   card.append(element('strong', '', `요청서 #${msg.deskId} · ${msg.text}`), element('div', 'desk-status', status));
+  if (request?.denied?.length && !request.running) {
+    card.append(element('div', 'desk-status', request.status === 'done'
+      ? '일부 명령이 허용되지 않아 실행되지 못했습니다. 허용하면 같은 요청을 다시 실행합니다.'
+      : '허용되지 않은 명령 때문에 멈췄습니다.'));
+    const list = element('ul', 'denied-list');
+    for (const command of request.denied) {
+      const item = element('li');
+      item.append(element('code', '', command));
+      list.append(item);
+    }
+    card.append(list);
+    if ((current.access?.agy || 'ask') === 'ask') {
+      const bar = element('div', 'desk-actions');
+      bar.append(actionButton('primary', '허용하고 다시 실행', null, async () => {
+        try { await roomPost(current.id, 'desk', { id: request.id, allow: true }); }
+        catch (error) { alertUser(error.message); }
+      }));
+      card.append(bar);
+    } else card.append(element('div', 'desk-status', 'PC 권한에서 안티그라비티를 "파일 수정 · 명령은 승인"으로 두면 여기서 허용할 수 있습니다.'));
+  }
   if (request?.status === 'pending') {
     const bar = element('div', 'desk-actions');
     bar.append(
@@ -1076,6 +1163,7 @@ function render(forceScroll = false) {
   drawAttachments();
   drawTimeline(current);
   renderUsage();
+  syncPreviewRoom();
   resizeComposer();
   if (follow) scrollDown();
 }
@@ -1157,20 +1245,37 @@ function openPCSettings() {
     select.onchange = () => { hint.textContent = accessOptions[select.value][1]; };
     return { model, select, hint };
   });
+  const hasAgy = !!(current.studio && state.staff?.concepts?.[current.concept]?.seats?.agy);
+  const agySelect = element('select');
+  const agyHint = element('p', 'permission-hint');
+  const agyAllow = element('textarea');
+  if (hasAgy) {
+    agySelect.replaceChildren(...Object.entries(agyAccessOptions).map(([value, [label]]) => new Option(label, value)));
+    agySelect.value = current.access?.agy || 'ask';
+    agySelect.disabled = readonly;
+    const paint = () => { agyHint.textContent = agyAccessOptions[agySelect.value][1]; agyAllow.disabled = readonly || agySelect.value !== 'ask'; };
+    agySelect.onchange = paint;
+    agyAllow.rows = 3;
+    agyAllow.placeholder = '허용할 터미널 명령을 한 줄에 하나씩 (예: npm run build)';
+    agyAllow.value = (current.agyAllow || []).join('\n');
+    paint();
+  }
   const directory = element('input');
   directory.value = current.workDir || '';
   directory.placeholder = '이 방 전용 폴더 또는 /Users/이름/Documents/내게임';
   directory.maxLength = 1024;
   directory.disabled = readonly;
   showDialog('이 대화방의 PC 권한', readonly ? '닫기' : '저장', [
-    ...modes.flatMap(({ model, select, hint }) => [field(`${modelNames[model]} 권한`, select), hint]),
+    ...modes.filter(({ model }) => !current.studio || current.models.includes(model)).flatMap(({ model, select, hint }) => [field(`${modelNames[model]} 권한`, select), hint]),
+    ...(hasAgy ? [field('안티그라비티 권한', agySelect), agyHint, field('안티그라비티가 실행해도 되는 명령', agyAllow)] : []),
     field('작업 폴더', folderField(directory)),
     ...(readonly ? [element('p', 'dialog-text', '응답을 중지하면 권한과 폴더를 변경할 수 있습니다.')] : []),
   ], async () => {
     if (readonly) return;
     await roomPost(current.id, 'access', {
       workDir: directory.value.trim(),
-      access: Object.fromEntries(modes.map(({ model, select }) => [model, select.value])),
+      access: { ...Object.fromEntries(modes.map(({ model, select }) => [model, select.value])), ...(hasAgy ? { agy: agySelect.value } : {}) },
+      ...(hasAgy ? { agyAllow: agyAllow.value.split('\n').map(line => line.trim()).filter(Boolean) } : {}),
     });
   });
 }
@@ -1268,6 +1373,11 @@ $('toggle-theme').onclick = () => {
 paintTheme();
 $('toggle-usage').onclick = () => { usageOpen = !usageOpen; renderUsage(); };
 $('close-usage').onclick = () => { usageOpen = false; renderUsage(); };
+$('preview-close').onclick = closePreview;
+$('preview-reload').onclick = () => { if (previewFile) { previewFile.nonce = Date.now(); renderPreview(); } };
+$('preview-phone').onclick = () => { if (previewFile) { previewFile.phone = !previewFile.phone; renderPreview(); } };
+$('preview-open').onclick = () => previewFile && openFile(previewFile.roomId, previewFile.rel, false);
+$('preview-folder').onclick = () => previewFile && openFile(previewFile.roomId, previewFile.rel, true);
 $('refresh-accounts').onclick = async () => {
   const button = $('refresh-accounts');
   button.disabled = true;
@@ -1465,6 +1575,7 @@ function setState(next) {
 function applyAccounts(accounts) {
   state.accounts = accounts;
   renderUsage();
+  syncPreviewRoom();
   if (dialog.open) {
     for (const select of dialog.querySelectorAll('[data-model-picker]')) {
       populateModelChoices(select, select.dataset.modelPicker, select.value);

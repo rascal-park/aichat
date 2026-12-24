@@ -3,7 +3,7 @@
 // files inside the project folder and picks the answers up from there:
 //   docs/design/inbox/001-designer.md   request written by the app (read by the Antigravity agent)
 //   docs/design/outbox/001-designer.md  answer written by the Antigravity agent (shown in the chat)
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { roles, designRolesOf, designerInstruction, roleOfWord } from './staff.mjs';
 
@@ -96,4 +96,13 @@ export function readReply(workspace, request, settled = false) {
   if (!info.isFile() || (!settled && Date.now() - info.mtimeMs < 2000)) return null;
   const text = readFileSync(path, 'utf8').slice(0, 60000).trim();
   return text || null;
+}
+
+// Moves an earlier answer file out of the way so a re-run is not mistaken for it.
+export function archiveReply(workspace, request) {
+  const path = join(outboxDir(workspace), fileName(request.id, request.role));
+  if (!existsSync(path)) return;
+  const folder = join(outboxDir(workspace), 'earlier');
+  mkdirSync(folder, { recursive: true });
+  renameSync(path, join(folder, `${Date.now()}-${fileName(request.id, request.role)}`));
 }

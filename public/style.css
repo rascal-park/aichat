@@ -461,3 +461,27 @@ dialog::backdrop { background: #26234053; }
 [data-theme="dark"] .file-link, [data-theme="dark"] .md .task-box, [data-theme="dark"] .role-job { color: #a79cff; }
 
 .access-line { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+
+/* Right-hand preview of files from the work folder (mockups, images, documents). */
+/* The room list steps aside so the chat and the preview both stay readable. */
+.workspace.preview-open { grid-template-columns: minmax(0, 1fr) minmax(400px, 46vw); }
+.workspace.preview-open .sidebar, .workspace.preview-open .usage-panel { display: none; }
+.preview-panel { min-width: 0; }
+.preview-panel { display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-left: 1px solid var(--line); }
+.preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 16px 8px; }
+.preview-head strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 10px; }
+.preview-tools button { padding: 5px 10px; font-size: 12px; border-radius: 9px; }
+.preview-tools button[aria-pressed="true"] { background: var(--violet); color: white; border-color: transparent; }
+.preview-body { flex: 1; min-height: 0; overflow: auto; padding: 0 16px 16px; }
+.preview-body iframe { display: block; width: 100%; height: 100%; min-height: 420px; border: 1px solid var(--line); border-radius: 12px; background: white; }
+.preview-body.phone iframe { width: 390px; max-width: 100%; margin: 0 auto; }
+.preview-body pre { margin: 0; padding: 12px; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--line); border-radius: 12px; }
+.preview-body .md { padding: 4px 2px; }
+.preview-note { color: var(--muted); font-size: 13px; }
+.denied-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
+.denied-list code { word-break: break-all; }
+@media (max-width: 820px) {
+  .workspace.preview-open { grid-template-columns: minmax(0, 1fr); }
+  .preview-panel { position: fixed; right: 0; top: 0; bottom: 0; z-index: 3; width: min(520px, 100vw); box-shadow: -8px 0 34px #25214b24; }
+}
