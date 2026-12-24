@@ -311,17 +311,39 @@ function drawRooms() {
   if (!matching.length && state.rooms.length) $('rooms').append(element('div', 'rooms-empty', '검색 결과가 없습니다.'));
 }
 
+// The designers (Antigravity) work in their own app, so there is no quota to read. Show the desk instead.
+function deskUsageCard(current) {
+  const requests = current.desk?.requests || [];
+  const count = status => requests.filter(item => item.status === status).length;
+  const card = element('section', 'usage-card');
+  const head = element('div', 'usage-card-head');
+  head.append(avatar('agy'), element('strong', '', '안티그라비티'));
+  card.append(head, element('p', 'local-quota', '디자인 데스크 · 파일 주고받기'),
+    element('p', 'access-line', `요청 대기 ${count('pending')}건 · 답변 도착 ${count('done')}건`),
+    element('p', 'unavailable-hint', '사용량과 한도는 안티그라비티가 밖으로 제공하지 않아 여기에 표시할 수 없습니다. 안티그라비티 앱에서 확인하세요. 파일 작업의 권한과 승인도 안티그라비티 앱 안에서 처리됩니다.'));
+  return card;
+}
+
 function renderUsage() {
   workspace.classList.toggle('usage-closed', !usageOpen);
   $('usage-panel').hidden = !usageOpen;
   $('toggle-usage').setAttribute('aria-expanded', usageOpen);
   if (!usageOpen) return;
-  $('usage-cards').replaceChildren(...models.map(model => {
+  const here = room();
+  // Concept rooms (studio, SI) are staffed by Claude and the Antigravity desk; GPT is not part of them.
+  const shown = here?.studio ? models.filter(model => model === 'claude') : models;
+  const desk = here?.studio && state.staff?.concepts?.[here.concept]?.seats?.agy ? deskUsageCard(here) : null;
+  $('usage-cards').replaceChildren(...shown.map(model => {
     const account = state.accounts?.[model];
     const card = element('section', 'usage-card');
     const head = element('div', 'usage-card-head');
     head.append(avatar(model), element('strong', '', modelNames[model]));
     card.append(head);
+    // What this AI may do on the PC in the current room ("나 대신 승인" and so on).
+    if (here && pcModels.includes(model) && here.models.includes(model)) {
+      const mode = accessOptions[here.access?.[model] || 'chat'];
+      card.append(element('p', 'access-line', `이 방의 PC 권한: ${mode[0]}`));
+    }
     if (account?.unavailable) {
       // This participant cannot answer on this PC. It is skipped in chats, not shown as an error.
       const missing = account.unavailable === 'missing';
@@ -376,7 +398,7 @@ function renderUsage() {
     if (account?.error) card.append(element('p', 'quota-error', checkedAt ?
       `마지막 확인 ${resetFormat.format(checkedAt)} · 새로고침 실패` : account.error));
     return card;
-  }));
+  }), ...(desk ? [desk] : []));
 }
 
 function modelLabel(provider, id) {

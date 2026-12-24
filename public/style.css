@@ -459,3 +459,5 @@ dialog::backdrop { background: #26234053; }
 [data-theme="dark"] .desk-status { color: #a4aac2; }
 [data-theme="dark"] .command-item code, [data-theme="dark"] .cast-role, [data-theme="dark"] .roster-dept,
 [data-theme="dark"] .file-link, [data-theme="dark"] .md .task-box, [data-theme="dark"] .role-job { color: #a79cff; }
+
+.access-line { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
