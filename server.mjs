@@ -57,7 +57,7 @@ mkdirSync(codexState, { recursive: true });
 mkdirSync(roomRuntime, { recursive: true });
 
 function newRoom(name) {
-  return { id: randomUUID(), name, models: [], modelIds: {}, effort: {}, desk: { seq: 0, requests: [] }, access: {}, staff: {}, memory: {}, messages: [], updatedAt: Date.now() };
+  return { id: randomUUID(), name, models: [], modelIds: {}, effort: {}, desk: { seq: 0, requests: [] }, autoCompact: { on: false, tokens: 400000 }, access: {}, staff: {}, memory: {}, messages: [], updatedAt: Date.now() };
 }
 
 let db;
@@ -72,6 +72,8 @@ function load() {
     room.modelIds ||= {};
     room.effort ||= {};
     room.desk ||= { seq: 0, requests: [] };
+    // Concept rooms compact themselves once an AI has used this many tokens since its last compaction.
+    room.autoCompact ||= { on: !!room.studio, tokens: 400000 };
     // Studio rooms: Claude holds the production jobs; the designers sit at the Antigravity desk (desk.mjs).
     if (room.studio) {
       if (!studioConcepts[room.concept]) room.concept = 'game';
@@ -545,6 +547,8 @@ const commandList = [
     desc: '각 AI가 지금 참고하는 대화 양과 요약 메모 상태를 보여줍니다' },
   { name: 'model', aliases: ['모델'], target: true, args: '[모델 이름 | auto]',
     desc: 'AI의 모델을 보거나 바꿉니다. 예: /model claude opus' },
+  { name: 'autocompact', aliases: ['자동압축', 'auto-compact'], args: '[on | off | 토큰 수(예: 40만)]',
+    desc: '대화가 길어지면 자동으로 압축합니다. 한 AI가 마지막 압축 이후 기준 토큰을 쓰면 방의 모든 AI를 압축합니다' },
   { name: 'effort', aliases: ['강도', '추론'], target: true, args: '[low|medium|high|xhigh|max | auto]',
     desc: 'AI의 추론 강도를 보거나 바꿉니다. 높을수록 깊게 생각하지만 오래 걸리고 토큰을 더 씁니다. 예: /effort gpt low' },
   { name: '작업', aliases: ['work'], args: '<할 일>',
@@ -699,7 +703,37 @@ function compactPrompt(room, speaker) {
   ].join('\n\n');
 }
 
-async function runCompact(room, targets, job) {
+// Tokens an AI has used (input + output of its replies) since its last compaction.
+function tokensSinceMemory(room, provider) {
+  return sinceMemory(room, provider, room.messages)
+    .filter(item => item.role === provider && item.usage)
+    .reduce((sum, item) => sum + (item.usage.input || 0) + (item.usage.output || 0), 0);
+}
+
+const tokenText = count => count >= 10000 ? `${(count / 10000).toFixed(count % 10000 ? 1 : 0)}만` : count.toLocaleString('ko-KR');
+
+function startCompact(room, usable, reason) {
+  const job = prepareJob(room, usable);
+  jobs.set(room.id, job);
+  lastLogs.set(room.id, job.log);
+  job.done = runCompact(room, usable, job, reason).catch(error => console.error(error));
+  sync();
+}
+
+// After a job ends: compact everybody in the room when one AI has used up the room's token budget.
+function maybeAutoCompact(room) {
+  const auto = room.autoCompact;
+  if (!auto?.on || !db.rooms.includes(room) || roomJobs(room.id).length || deleting.has(room.id)) return;
+  if (Date.now() - (auto.lastTry || 0) < 5 * 60 * 1000) return;
+  const usable = room.models.filter(ready);
+  if (!usable.length || !room.messages.some(inTranscript)) return;
+  const over = usable.map(provider => ({ provider, used: tokensSinceMemory(room, provider) })).filter(item => item.used >= auto.tokens);
+  if (!over.length) return;
+  auto.lastTry = Date.now();
+  startCompact(room, usable, `${over.map(item => `${labels[item.provider]} 약 ${tokenText(item.used)} 토큰`).join('·')} 사용 (기준 ${tokenText(auto.tokens)})`);
+}
+
+async function runCompact(room, targets, job, reason) {
   const { signal } = job.controller;
   // One cutoff for everybody, taken before any memo card is added.
   const upTo = lastContentId(room);
@@ -721,7 +755,7 @@ async function runCompact(room, targets, job) {
     }
   } finally {
     jobs.delete(room.id);
-    if (results.length) systemNote(room, `대화를 압축했습니다. 이후 각 AI에게는 요약 메모와 그 뒤의 대화만 전달됩니다. (${results.join(' · ')})`);
+    if (results.length) systemNote(room, `${reason ? '대화를 자동으로 압축했습니다' : '대화를 압축했습니다'}. 이후 각 AI에게는 요약 메모와 그 뒤의 대화만 전달됩니다. (${results.join(' · ')}${reason ? ` · ${reason}` : ''})`);
     else sync();
   }
 }
@@ -814,11 +848,25 @@ async function handleCommand(room, { def, target, args }, data) {
     const usable = targets.filter(ready);
     if (!usable.length) fail(400, `${skippedText(targets)} 상태라 요약할 수 없습니다. 오른쪽 계정 패널을 확인하세요.`);
     if (!room.messages.some(inTranscript)) fail(400, '요약할 대화가 아직 없습니다.');
-    const job = prepareJob(room, usable);
-    jobs.set(room.id, job);
-    lastLogs.set(room.id, job.log);
-    job.done = runCompact(room, usable, job).catch(error => console.error(error));
-    sync();
+    startCompact(room, usable);
+  } else if (def.name === 'autocompact') {
+    const auto = room.autoCompact ||= { on: false, tokens: 400000 };
+    const value = args.join(' ').trim().toLowerCase();
+    if (value) {
+      if (/^(on|켜|켬|켜기)$/.test(value)) auto.on = true;
+      else if (/^(off|꺼|끔|끄기)$/.test(value)) auto.on = false;
+      else {
+        const match = value.match(/^([\d.,]+)\s*(만|k|m)?\s*(?:토큰)?$/);
+        const number = match ? Number(match[1].replace(/,/g, '')) * ({ 만: 10000, k: 1000, m: 1000000 }[match[2]] || 1) : NaN;
+        if (!Number.isFinite(number) || number < 50000 || number > 5000000) fail(400, '기준은 5만~500만 토큰으로 입력하세요. 예: /자동압축 40만, /자동압축 off');
+        auto.tokens = Math.round(number);
+        auto.on = true;
+      }
+      delete auto.lastTry;
+    }
+    systemNote(room, ['**자동 압축**', '', `상태: ${auto.on ? '켜짐' : '꺼짐'} · 기준: AI 한 명이 마지막 압축 이후 ${tokenText(auto.tokens)} 토큰을 쓰면 방의 모든 AI를 압축합니다.`,
+      ...room.models.map(provider => `- ${labels[provider]}: 마지막 압축 이후 약 ${tokenText(tokensSinceMemory(room, provider))} 토큰`), '',
+      '바꾸려면 `/자동압축 40만`, `/자동압축 off`, `/자동압축 on`처럼 입력하세요.'].join('\n'));
   }
   return { ok: true };
 }
@@ -1026,6 +1074,7 @@ async function run(room, order, automatic, consensus, job, options = {}) {
   } finally {
     dropJob(room.id, job);
     sync();
+    if (!signal.aborted) maybeAutoCompact(room);
     refreshAccounts().catch(console.error);
   }
 }
@@ -1251,6 +1300,7 @@ const server = createServer(async (req, res) => {
         // Concept room (game studio or SI company): Claude holds the production jobs, designers work through the design desk.
         room.studio = true;
         room.concept = concept;
+        room.autoCompact = { on: true, tokens: 400000 };
         room.models = ['claude'];
         room.staff = { claude: leadRoleOf(concept) };
       }
