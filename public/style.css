@@ -721,3 +721,8 @@ html[data-theme] .chat { grid-template-columns: minmax(0, 1fr); }
 html[data-theme] .chat > * { min-width: 0; }
 html[data-theme] .members .member:first-child { display: none; }
 html[data-theme] .members .member:nth-child(2)::before { content: none; }
+
+.made-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.made-label { font-size: 11px; color: var(--muted); }
+.made-file { padding: 3px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); color: var(--ink); font-size: 12px; font-family: ui-monospace, Menlo, monospace; cursor: pointer; }
+.made-file:hover { background: var(--hover); border-color: var(--violet); }

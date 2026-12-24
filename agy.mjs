@@ -72,7 +72,7 @@ export async function inspectAgy() {
 // access: 'chat' reads only, 'ask' edits files and runs only the commands in `allow`,
 // 'auto' lets agy's own reviewer decide, 'full' approves everything.
 // conversation: id of an earlier agy conversation to continue. onText(text) gets the reply so far, onTool(label) what agy is doing.
-export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChild, model, effort, access = 'ask', allow = [], conversation, onText, onTool } = {}) {
+export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, hardLimitMs = 60 * 60 * 1000, onChild, model, effort, access = 'ask', allow = [], conversation, onText, onTool, onActivity, addDirs = [] } = {}) {
   const bin = findAgy();
   if (!bin) return Promise.resolve({ text: '', error: 'agy가 설치되어 있지 않습니다.' });
   const rules = allow.filter(item => typeof item === 'string' && item.trim()).map(item => `command(${item.trim()})`);
@@ -80,7 +80,8 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
     ...(access === 'full' ? ['--dangerously-skip-permissions'] : ['--mode', { chat: 'plan', auto: 'auto' }[access] || 'accept-edits']),
     ...(rules.length && (access === 'ask' || access === 'chat') ? ['--settings', JSON.stringify({ permissions: { allow: rules } })] : []),
     ...(conversation ? ['--conversation', conversation] : []),
-    '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
+    ...addDirs.flatMap(folder => ['--add-dir', folder]),
+    ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
   return new Promise(resolve => {
     let child;
     try { child = spawn(bin, args, { cwd, env: environment(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -97,6 +98,7 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(hardTimer);
       signal?.removeEventListener('abort', abort);
       if (child.exitCode === null) child.kill();
       const response = typeof result?.response === 'string' ? result.response.trim() : text.trim();
@@ -106,13 +108,22 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
         ...(failure ? { error: failure } : {}), ...(signal?.aborted ? { stopped: true } : {}) });
     };
     const abort = () => finish();
-    const timer = setTimeout(() => finish('안티그라비티 작업 시간이 초과됐습니다.'), timeoutMs + 15000);
+    // timeoutMs is the longest silence allowed: any output from agy restarts it, so a long job that keeps working
+    // is not cut off. The hard limit stops one that never ends.
+    let timer;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(`${Math.round(timeoutMs / 60000)}분 동안 안티그라비티에서 새 출력이 없어 멈췄습니다. 지금까지의 내용은 남아 있으니 "이어서 해 줘"라고 보내면 같은 대화를 이어갑니다.`), timeoutMs);
+    };
+    const hardTimer = setTimeout(() => finish('안티그라비티 작업이 1시간을 넘겨 멈췄습니다. 지금까지의 내용은 남아 있으니 "이어서 해 줘"라고 보내면 이어갑니다.'), hardLimitMs);
+    arm();
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) return finish();
     child.on('error', error => finish(error.message));
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-3000); });
     child.on('close', code => finish(code && !result && !text ? readable(stderr) : undefined));
     child.stdout.on('data', chunk => {
+      arm();
       buffer += chunk;
       let index;
       while ((index = buffer.indexOf('\n')) >= 0) {
@@ -133,7 +144,12 @@ export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, onChil
           if (update.text_delta.trim()) step = update.step_index;
           text += update.text_delta;
           onText?.(text);
-        } else if (event.event === 'step_update' && event.step_update?.step_type === 'tool' && event.step_update.state === 'ACTIVE') onTool?.(String(event.step_update.tool_name || '').slice(0, 40));
+        } else if (event.event === 'step_update' && event.step_update?.step_type === 'tool' && event.step_update.state === 'ACTIVE') {
+          onTool?.(String(event.step_update.tool_name || '').slice(0, 40));
+          onActivity?.(String(event.step_update.tool_name || ''), event.step_update.tool_info?.parameters, 'start');
+        } else if (event.event === 'step_update' && event.step_update?.step_type === 'tool' && event.step_update.state === 'ERROR') {
+          onActivity?.(String(event.step_update.tool_name || ''), event.step_update.tool_info?.parameters, 'error', event.step_update.tool_info?.error?.message);
+        }
       }
     });
   });

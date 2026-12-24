@@ -380,6 +380,7 @@ export function ask(provider, prompt, cwd, {
     let candidates = [];
     let currentCatalog = knownModels || [];
     let timeout;
+    let hardLimit;
     let finishResult;
     const approvals = new Map();
     const items = new Map();
@@ -393,6 +394,7 @@ export function ask(provider, prompt, cwd, {
       if (done) return;
       done = true;
       clearTimeout(timeout);
+      clearTimeout(hardLimit);
       clearTimeout(stopTimer);
       signal.removeEventListener('abort', stop);
       for (const approval of approvals.values()) cancelApproval?.(approval.id);
@@ -422,10 +424,14 @@ export function ask(provider, prompt, cwd, {
       }
     }
 
+    // The timer counts silence, not total time: every line the model prints (text, tool use, progress) restarts it,
+    // so a long job that keeps working is never cut off. It does not run while an approval is waiting for the user.
+    // A separate hard limit stops a job that never ends.
+    const idleMs = toolsEnabled ? 15 * 60000 : 5 * 60000;
     function armTimeout() {
       clearTimeout(timeout);
       if (!approvals.size && !done) {
-        timeout = setTimeout(() => finish('응답 시간이 초과됐습니다.'), toolsEnabled ? 600000 : 180000);
+        timeout = setTimeout(() => finish(`${Math.round(idleMs / 60000)}분 동안 모델에서 새 출력이 없어 멈췄습니다. 지금까지의 내용은 남아 있으니 "계속해 줘"라고 보내면 이어갈 수 있습니다.`), idleMs);
       }
     }
 
@@ -715,6 +721,7 @@ export function ask(provider, prompt, cwd, {
     lines.on('line', line => {
       let event;
       try { event = JSON.parse(line); } catch { return; }
+      if (!done) armTimeout();
       try {
         if (isGPT) codexEvent(event);
         else claudeEvent(event);
@@ -733,6 +740,7 @@ export function ask(provider, prompt, cwd, {
       if (finishResult) resolve(finishResult);
     });
     armTimeout();
+    hardLimit = setTimeout(() => finish(toolsEnabled ? '작업이 1시간을 넘겨 멈췄습니다. 지금까지의 내용은 남아 있으니 "계속해 줘"라고 보내면 이어갈 수 있습니다.' : '응답이 15분을 넘겨 멈췄습니다.'), toolsEnabled ? 3600000 : 900000);
     signal.addEventListener('abort', stop, { once: true });
     if (isGPT) {
       if (!warm?.lines) send('initialize', { clientInfo }, 1);

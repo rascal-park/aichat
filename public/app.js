@@ -68,7 +68,7 @@ function roleTable(concept = 'game') {
   for (const [seat, info] of Object.entries(seats)) {
     const card = element('div', `role-card ${seat}`);
     const head = element('div', 'role-head');
-    head.append(avatar(seat), element('strong', '', info.label), element('span', 'staff-tag', seat === 'agy' ? (state.accounts?.agy?.ready ? '바로 대화 (agy 연결됨)' : '디자인 데스크 (파일 주고받기)') : '채팅으로 바로 답변'));
+    head.append(avatar(seat), element('strong', '', info.label), element('span', 'staff-tag', seat === 'agy' ? (state.accounts?.agy?.ready ? '바로 대화 (agy 연결됨)' : state.accounts?.agy?.checked ? '디자인 데스크 (파일 주고받기)' : '연결 확인 중') : '채팅으로 바로 답변'));
     card.append(head);
     for (const id of info.roles) {
       const role = staffRole(id);
@@ -1052,6 +1052,7 @@ function drawMessage(msg, current) {
   line.append(bubble, stamp);
   content.append(line);
   messageMeta(msg, content);
+  if (msg.files?.length && msg.status !== 'streaming') content.append(drawMadeFiles(current, msg));
   if (msg.role === 'agy' && msg.denied?.length) content.append(drawDenied(current, msg));
   const actions = messageActions(current, msg);
   if (actions) content.append(actions);
@@ -1233,7 +1234,7 @@ function render(forceScroll = false) {
       const chip = element('span', `member ${model}`, role ? `${engine} · ${role.title}` : engine);
       if (role) chip.title = role.areas.join('\n');
       return chip;
-    }), ...(current.studio && state.staff?.concepts?.[current.concept]?.seats?.agy ? [Object.assign(element('span', 'member agy', state.accounts?.agy?.ready ? '안티그라비티 · 디자이너' : '안티그라비티 · 디자인 데스크'), { title: state.staff.concepts[current.concept].seats.agy.roles.map(id => staffRole(id)?.title).join(', ') })] : [])] : []));
+    }), ...(current.studio && state.staff?.concepts?.[current.concept]?.seats?.agy ? [Object.assign(element('span', 'member agy', state.accounts?.agy?.ready ? '안티그라비티 · 디자이너' : state.accounts?.agy?.checked ? '안티그라비티 · 디자인 데스크' : '안티그라비티 · 연결 확인 중'), { title: state.staff.concepts[current.concept].seats.agy.roles.map(id => staffRole(id)?.title).join(', ') })] : [])] : []));
   const previous = selectedTarget.value;
   selectedTarget.replaceChildren(new Option(current?.models.length ? '참가자 전체' : '참가자 없음', ''),
     ...(current?.models || []).map(model => new Option(displayName(current, model), model)));
@@ -1676,6 +1677,7 @@ function setState(next) {
   state = next;
   if (!room()) selectRoom(state.rooms[0]?.id);
   else render();
+  autoPreview(next);
 }
 
 function applyAccounts(accounts) {
@@ -2111,3 +2113,34 @@ document.addEventListener('keydown', event => {
   }
 });
 $('search').addEventListener('keydown', event => { if (event.key === 'Escape') { event.target.value = ''; drawRooms(); composer.focus(); } });
+
+// ---- Files an AI just made: chips under its reply, and the best one opens in the right-hand preview ----
+function drawMadeFiles(current, msg) {
+  const row = element('div', 'made-files');
+  row.append(element('span', 'made-label', '만든 파일'));
+  for (const rel of msg.files) {
+    const button = Object.assign(element('button', 'made-file', rel.split('/').pop()), { type: 'button', title: rel });
+    button.onclick = () => openPreview(current.id, rel);
+    row.append(button);
+  }
+  return row;
+}
+const shownFiles = new Set();
+let filesReady = false;
+function autoPreview(next) {
+  let latest = null;
+  for (const item of next.rooms) {
+    for (const msg of item.messages) {
+      if (!msg.files?.length || msg.status === 'streaming' || shownFiles.has(msg.id)) continue;
+      shownFiles.add(msg.id);
+      // Messages that were already there when the page opened are not opened again.
+      if (filesReady && item.id === activeId) latest = { roomId: item.id, files: msg.files };
+    }
+  }
+  filesReady = true;
+  if (!latest) return;
+  gallery = { ...gallery, files: null };
+  boardSig = '';
+  const best = latest.files.find(rel => previewKind(rel) === 'frame' && /\.html?$/i.test(rel)) || latest.files.find(rel => previewKind(rel) === 'frame') || latest.files.find(rel => previewKind(rel));
+  if (best) openPreview(latest.roomId, best);
+}
