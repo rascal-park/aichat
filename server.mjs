@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statS
 import { resolve, join, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, inspectProvider, prewarm, discardWarm, warmQwen, reasoningLevels } from './providers.mjs';
-import { roles as staffRoles, defaultStaff, staffInstruction, staffMatches, passPattern, catalog as staffCatalog } from './staff.mjs';
+import { roles as staffRoles, legacy as legacyStaff, concepts as studioConcepts, seatOf, designRolesOf, hasDesk, leadRoleOf, studioInstruction, roleOfWord, catalog as staffCatalog } from './staff.mjs';
+import { takeRequests, writeRequest, readReply } from './desk.mjs';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 
@@ -23,7 +24,7 @@ const pcProviders = ['claude', 'gpt'];
 // Chat-only participants never get PC access or images.
 const chatOnly = ['qwen', 'gemini'];
 const providers = [...pcProviders, ...chatOnly];
-const labels = { gpt: 'GPT', claude: 'Claude', qwen: 'Qwen', gemini: 'Gemini', user: '나' };
+const labels = { gpt: 'GPT', claude: 'Claude', qwen: 'Qwen', gemini: 'Gemini', agy: '안티그라비티', user: '나' };
 const clients = new Set();
 const jobs = new Map();
 // Jobs started while another one of the same room is still running (a new order for an AI that already finished).
@@ -56,7 +57,7 @@ mkdirSync(codexState, { recursive: true });
 mkdirSync(roomRuntime, { recursive: true });
 
 function newRoom(name) {
-  return { id: randomUUID(), name, models: [], modelIds: {}, effort: {}, access: {}, staff: {}, memory: {}, messages: [], updatedAt: Date.now() };
+  return { id: randomUUID(), name, models: [], modelIds: {}, effort: {}, desk: { seq: 0, requests: [] }, access: {}, staff: {}, memory: {}, messages: [], updatedAt: Date.now() };
 }
 
 let db;
@@ -70,6 +71,13 @@ function load() {
   for (const room of db.rooms) {
     room.modelIds ||= {};
     room.effort ||= {};
+    room.desk ||= { seq: 0, requests: [] };
+    // Studio rooms: Claude holds the production jobs; the designers sit at the Antigravity desk (desk.mjs).
+    if (room.studio) {
+      if (!studioConcepts[room.concept]) room.concept = 'game';
+      room.models = room.models.filter(provider => provider === 'claude');
+      room.staff = room.models.length ? { claude: leadRoleOf(room.concept) } : {};
+    }
     room.access ||= {};
     room.staff ||= {};
     room.memory ||= {};
@@ -142,11 +150,7 @@ function parseMentions(text, room) {
   for (const match of text.matchAll(/@(모든\s*사용자|[^\s@,.!?;:，。]+)/g)) {
     const bare = match[1].replace(/\s+/g, '').toLowerCase();
     if (everyoneAliases.some(alias => wordMatches(bare, alias))) { everyone = true; continue; }
-    const provider = providers.find(name => mentionAliases[name].some(alias => wordMatches(bare, alias))) ||
-      room.models.find(name => {
-        const role = staffRoles[room.staff?.[name]];
-        return role && [role.title.replace(/\s+/g, ''), role.short, ...role.aliases].some(alias => wordMatches(bare, alias));
-      });
+    const provider = providers.find(name => mentionAliases[name].some(alias => wordMatches(bare, alias)));
     if (provider && !found.includes(provider)) found.push(provider);
   }
   return { providers: everyone ? [] : found, everyone };
@@ -283,7 +287,8 @@ function speakerName(message) {
     const to = [].concat(message.to || []).filter(provider => labels[provider]);
     return to.length ? `나 (→ ${to.map(provider => labels[provider]).join('·')}에게)` : '나';
   }
-  const who = staffRoles[message.staff] ? `${labels[message.role]} (${staffRoles[message.staff].title})` : labels[message.role];
+  const job = staffRoles[message.staff] || staffRoles[legacyStaff[message.staff]];
+  const who = job ? `${labels[message.role]} (${message.meeting ? '전체 회의' : job.title})` : labels[message.role];
   if (message.kind === 'summary') return `${who} (discussion summary)`;
   return message.roleLabel ? `${who} (${message.roleLabel})` : who;
 }
@@ -489,7 +494,6 @@ function getFolder(input) {
   }
 }
 
-const crewProviders = ['claude', 'gpt'];
 
 // Links to files that an AI mentions in its answer. Only files inside the room's work folder
 // can be checked or opened, whatever path the answer contains.
@@ -575,6 +579,103 @@ function systemNote(room, text) {
   room.messages.push(message('system', text));
   room.updatedAt = Date.now();
   sync();
+}
+
+// ---- Design desk (the Antigravity seat), see desk.mjs ----
+const agyNames = ['안티그라비티', 'antigravity', 'agy', '안티'];
+
+// "@개발", "@디자이너", "@픽셀", "@Claude", "@모든 사용자", "@회의" in a studio room.
+function studioTags(text, concept) {
+  const tags = { claude: [], agy: [], everyone: false, named: false };
+  for (const match of text.matchAll(/@(모든\s*사용자|[^\s@,.!?;:，。]+)/g)) {
+    const bare = match[1].replace(/\s+/g, '').toLowerCase();
+    if (everyoneAliases.some(alias => wordMatches(bare, alias)) || /^(회의|팀|team|meeting)/.test(bare)) { tags.everyone = true; continue; }
+    if (mentionAliases.claude.some(alias => wordMatches(bare, alias))) { tags.named = true; continue; }
+    const id = agyNames.some(alias => wordMatches(bare, alias)) ? designRolesOf(concept)[0] : roleOfWord(bare, concept);
+    if (!id) continue;
+    const list = seatOf(id) === 'agy' ? tags.agy : tags.claude;
+    if (!list.includes(id)) list.push(id);
+  }
+  return tags;
+}
+
+function deskContext(room) {
+  return room.messages.filter(inTranscript).slice(-10)
+    .map(item => `- ${speakerName(item)}: ${String(item.text || '').replace(/\s+/g, ' ').slice(0, 600)}`).join('\n');
+}
+
+// Writes a request file for the designers and adds a card to the chat.
+function createDeskRequest(room, { role, roleIds, ask, from }) {
+  room.desk ||= { seq: 0, requests: [] };
+  const id = String(++room.desk.seq).padStart(3, '0');
+  const made = writeRequest(workspaceFor(room), { id, role, roles: roleIds, ask, brief: from, context: deskContext(room), studio: db.studio, concept: room.concept });
+  const names = (roleIds?.length ? roleIds : [role]).map(item => staffRoles[item].title).join('·');
+  const card = Object.assign(message('system', `${names}에게 작업을 요청했습니다.`), { kind: 'desk', deskId: id });
+  room.desk.requests.push({ id, role, roles: roleIds || [role], status: 'pending', at: Date.now(), cardId: card.id, ...made });
+  room.messages.push(card);
+  room.updatedAt = Date.now();
+  sync();
+  return id;
+}
+
+function deskReply(room, request, text, how) {
+  request.status = 'done';
+  request.doneAt = Date.now();
+  request.how = how;
+  room.messages.push(Object.assign(message('agy', text, 'done'), { staff: request.role, replyTo: request.id }));
+  room.updatedAt = Date.now();
+}
+
+// The answer files the Antigravity agent writes show up in the chat by themselves.
+setInterval(() => {
+  for (const room of db.rooms) {
+    const pending = room.desk?.requests.filter(request => request.status === 'pending') || [];
+    if (!pending.length) continue;
+    let changed = false;
+    for (const request of pending) {
+      try {
+        const text = readReply(workspaceFor(room), request);
+        if (text) { deskReply(room, request, text, 'file'); changed = true; }
+      } catch { /* The folder may be gone; the card stays pending. */ }
+    }
+    if (changed) sync();
+  }
+}, 2500).unref();
+
+// One message in a studio room: Claude answers as the addressed job(s) (or as the PD), and
+// tagged designers get a request file. Both start at once; a designer's answer arrives later.
+async function studioSend(room, text, data) {
+  const imageCount = Array.isArray(data.images) ? data.images.length : 0;
+  if (!text && !imageCount) fail(400, '먼저 대화 내용을 입력하세요.');
+  const tags = studioTags(text, room.concept);
+  const toDesk = hasDesk(room.concept) && (tags.everyone || tags.agy.length > 0);
+  const toClaude = tags.everyone || tags.claude.length > 0 || tags.named || !tags.agy.length;
+  if (toClaude) {
+    if (!room.models.includes('claude')) fail(400, '먼저 Claude를 대화방에 초대하세요. (초대·모델)');
+    if (!ready('claude')) fail(400, `${skippedText(['claude'])} 상태라 답할 수 없습니다. 오른쪽 계정 패널을 확인하세요.`);
+    await abortAll(room.id);
+  }
+  const explicit = tags.everyone || tags.named || tags.claude.length || tags.agy.length;
+  const to = explicit ? [...(toClaude ? ['claude'] : []), ...(toDesk ? ['agy'] : [])] : null;
+  const images = saveImages(room, data.images);
+  const options = { runId: randomUUID(), studio: { focus: tags.claude, meeting: tags.everyone, deskHandled: toDesk } };
+  const job = toClaude ? prepareJob(room, ['claude']) : null;
+  room.messages.push(Object.assign(message('user', text), images.length ? { images } : {}, to ? { to } : {}));
+  room.updatedAt = Date.now();
+  if (toDesk) {
+    const picked = tags.everyone ? [designRolesOf(room.concept)] : tags.agy.map(id => [id]);
+    for (const roleIds of picked) {
+      const meeting = tags.everyone;
+      createDeskRequest(room, {
+        role: roleIds[0], roleIds,
+        ask: meeting ? `전체 회의입니다. 아래 안건에 대해 맡은 직무(${roleIds.map(id => staffRoles[id].title).join(', ')}) 중 할 말이 있는 직무가 **[직무명]** 으로 시작하는 짧은 블록(2~4줄)으로 의견을 주세요. 파일 작업은 필요할 때만 하세요.\n\n안건: ${text}` : text,
+        from: meeting ? '전체 회의 안건' : '대표님이 직접 지시',
+      });
+    }
+  }
+  if (job) start(room, ['claude'], false, false, job, options);
+  else sync();
+  return { ok: true };
 }
 
 const lastContentId = room => room.messages.findLast(item => item.role !== 'system' && item.status !== 'streaming')?.id;
@@ -842,8 +943,7 @@ async function run(room, order, automatic, consensus, job, options = {}) {
       let answeredNow = 0;
       await Promise.all(order.map(async speaker => {
         if (!ready(speaker)) return;
-        const staffRole = staffRoles[room.staff?.[speaker]] ? room.staff[speaker] : null;
-        const persona = staffInstruction(staffRole, db.studio, { canPass: !!options.allowPass });
+        const persona = '';
         const context = sinceMemory(room, speaker, original);
         const directQwen = speaker === 'qwen' && qwenTurns(context).at(-1)?.role === 'user';
         const images = imagesFor(room, context);
@@ -852,13 +952,11 @@ async function run(room, order, automatic, consensus, job, options = {}) {
             chatPrompt(context, speaker, task, { automatic: false, persona, images: images.length, parallel: options.allowPass ? 'pass' : true,
               memory: room.memory?.[speaker]?.text || '', shared: true }),
           chatOnly.includes(speaker) ? 'chat' : room.access[speaker] || 'chat',
-          { ...(staffRole ? { staff: staffRole } : {}) }, chatOnly.includes(speaker) ? [] : images);
+          {}, chatOnly.includes(speaker) ? [] : images);
         if (msg.status === 'error' && markUnavailable(speaker, msg.error)) {
           room.messages.splice(room.messages.indexOf(msg), 1);
           publishAccounts();
           notice(`${skippedText([speaker])} 상태라 이번 작업에서 빠졌습니다.`);
-        } else if (msg.status === 'done' && options.allowPass && passPattern.test(msg.text)) {
-          room.messages.splice(room.messages.indexOf(msg), 1);
         } else if (msg.status === 'done') answeredNow++;
         if (job.progress.parallel) job.progress.parallel = job.progress.parallel.filter(item => item !== speaker);
         sync();
@@ -877,16 +975,17 @@ async function run(room, order, automatic, consensus, job, options = {}) {
       const context = sinceMemory(room, speaker, everything);
       const directQwen = speaker === 'qwen' && !automatic && qwenTurns(context).at(-1)?.role === 'user';
       const images = imagesFor(room, automatic ? original.filter(item => item.role === 'user' && (!runId || item.runId === runId)) : context);
-      const staffRole = staffRoles[room.staff?.[speaker]] ? room.staff[speaker] : null;
-      // The last speaker may pass only when someone has already answered.
-      const persona = staffInstruction(staffRole, db.studio, { canPass: sequential && (answered > 0 || index < order.length - 1) });
+      // Studio room: Claude answers as the job(s) the CEO addressed, or as the PD.
+      const studioRun = speaker === 'claude' ? options.studio : null;
+      const staffRole = studioRun ? (studioRun.focus.find(id => seatOf(id) === 'claude') || leadRoleOf(room.concept)) : null;
+      const persona = studioRun ? studioInstruction(studioRun.focus, { meeting: studioRun.meeting, deskHandled: studioRun.deskHandled, studio: db.studio, concept: room.concept }) : '';
       const msg = await respond(room, job, speaker,
         directQwen ? { turns: qwenTurns(context), persona } :
           chatPrompt(context, speaker, task, { automatic, index, total: order.length, consensus: options.work ? false : consensus, work: options.work, role, summary, images: images.length, persona,
             memory: room.memory?.[speaker]?.text || '', shared: room.models.length > 1,
             position: participants.indexOf(speaker) + 1, count: participants.length, follow: sequential && index > 0 && answered > 0, busyWith: job.busyWith || [] }),
         chatOnly.includes(speaker) ? 'chat' : room.access[speaker] || 'chat',
-        { ...tags, ...(role ? { roleLabel: role.label } : {}), ...(staffRole ? { staff: staffRole } : {}) },
+        { ...tags, ...(role ? { roleLabel: role.label } : {}), ...(staffRole ? { staff: staffRole } : {}), ...(studioRun?.meeting ? { meeting: true } : {}) },
         chatOnly.includes(speaker) ? [] : images);
       if (msg.status === 'error' && markUnavailable(speaker, msg.error)) {
         // Not logged in or not installed: drop the failed reply and let the others answer.
@@ -896,11 +995,14 @@ async function run(room, order, automatic, consensus, job, options = {}) {
         notice(`${skippedText([speaker])} 상태라 이번 답변에서 건너뛰었습니다.`);
         continue;
       }
-      if (msg.status === 'done' && sequential && staffRole && passPattern.test(msg.text)) {
-        // This member has nothing to add: the colleague's area. Drop the placeholder reply.
-        room.messages.splice(room.messages.indexOf(msg), 1);
-        sync();
-        continue;
+      if (msg.status === 'done' && studioRun) {
+        // Work requests Claude wrote for the designers leave the chat text and go to the design desk.
+        const { clean, requests } = takeRequests(msg.text, room.concept);
+        if (requests.length) {
+          msg.text = clean || '디자이너에게 작업을 요청했습니다.';
+          for (const request of requests) createDeskRequest(room, { role: request.role, roleIds: [request.role], ask: request.body, from: 'PD가 정리한 요청' });
+          sync();
+        }
       }
       if (automatic && msg.status === 'error') { failed = true; break; }
       if (msg.status === 'done') answered++;
@@ -1033,7 +1135,6 @@ function namedParticipants(text, room) {
   const patterns = { gpt: /gpt|코덱스|지피티/i, claude: /claude|클로드|클로두/i, qwen: /qwen|큐웬|큐원|쿠웬|퀜/i, gemini: /gemini|제미나이|제미니/i };
   return providers.map(provider => {
     let at = text.search(patterns[provider]);
-    if (at < 0 && room?.models.includes(provider) && staffMatches(room.staff?.[provider], text)) at = 1e6;
     return { provider, at };
   }).filter(item => item.at >= 0).sort((a, b) => a.at - b.at).map(item => item.provider);
 }
@@ -1080,6 +1181,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/theme.js', ['theme.js', 'text/javascript']],
 ]);
 
 const server = createServer(async (req, res) => {
@@ -1143,11 +1245,14 @@ const server = createServer(async (req, res) => {
       const name = typeof data.name === 'string' && data.name.trim();
       if (!name || name.length > 50) fail(400, '대화방 이름을 1~50자로 입력하세요.');
       const room = newRoom(name);
-      if (data.studio === true) {
-        // Game studio room: Claude and GPT work as one team, each with its own job.
+      const concept = data.concept ?? (data.studio === true ? 'game' : null);
+      if (concept != null && concept !== 'general' && !studioConcepts[concept]) fail(400, '대화방 컨셉이 올바르지 않습니다.');
+      if (studioConcepts[concept]) {
+        // Concept room (game studio or SI company): Claude holds the production jobs, designers work through the design desk.
         room.studio = true;
-        room.models = pcProviders.filter(provider => crewProviders.includes(provider));
-        room.staff = defaultStaff(room.models);
+        room.concept = concept;
+        room.models = ['claude'];
+        room.staff = { claude: leadRoleOf(concept) };
       }
       const folder = typeof data.workDir === 'string' ? data.workDir.trim() : '';
       if (folder) room.workDir = getFolder(folder);
@@ -1159,7 +1264,7 @@ const server = createServer(async (req, res) => {
       sync();
       return reply(res, 201, { id: room.id });
     }
-    const match = path.match(/^\/api\/rooms\/([\w-]+)\/(models|access|approval|send|stop|delete|regenerate|warm|effort|files|open)$/);
+    const match = path.match(/^\/api\/rooms\/([\w-]+)\/(models|access|approval|send|stop|delete|regenerate|warm|effort|files|open|desk)$/);
     if (req.method !== 'POST' || !match) fail(404, '페이지를 찾을 수 없습니다.');
     const room = db.rooms.find(item => item.id === match[1]);
     if (!room) fail(404, '대화방을 찾을 수 없습니다.');
@@ -1205,6 +1310,20 @@ const server = createServer(async (req, res) => {
           if (other.view.speaker === speaker && other.view.canApprove) resolveApproval(job, id, true, '자동 승인함');
         }
       }
+      return reply(res, 200, { ok: true });
+    }
+    if (match[2] === 'desk') {
+      // Paste an answer by hand (when the designer answered in the Antigravity chat), or cancel a request.
+      const request = room.desk?.requests.find(item => item.id === data.id);
+      if (!request || request.status !== 'pending') fail(409, '이미 처리되었거나 없는 요청입니다.');
+      if (data.cancel === true) request.status = 'cancelled';
+      else {
+        const answer = typeof data.text === 'string' ? data.text.trim() : '';
+        if (!answer) fail(400, '붙여 넣을 답변을 입력하세요.');
+        if (answer.length > 60000) fail(400, '답변은 60,000자까지 붙여 넣을 수 있습니다.');
+        deskReply(room, request, answer, 'paste');
+      }
+      sync();
       return reply(res, 200, { ok: true });
     }
     if (match[2] === 'stop') {
@@ -1307,8 +1426,8 @@ const server = createServer(async (req, res) => {
       // Model and effort changes apply from the next answer, even while a job runs. Inviting or removing someone does not.
       const nextModels = providers.filter(provider => data.models.includes(provider));
       if (roomJobs(room.id).length && nextModels.join() !== room.models.join()) fail(409, '작업 중에는 참가자를 바꿀 수 없습니다. 모델과 추론 강도는 바꿀 수 있습니다.');
-      room.models = nextModels;
-      if (room.studio) room.staff = defaultStaff(room.models);
+      room.models = room.studio ? nextModels.filter(provider => provider === 'claude') : nextModels;
+      if (room.studio) room.staff = room.models.length ? { claude: leadRoleOf(room.concept) } : {};
       sync();
       return reply(res, 200, { ok: true });
     }
@@ -1318,6 +1437,7 @@ const server = createServer(async (req, res) => {
     const command = forcedWork ? null : parseCommand(text);
     if ((command && command.def.name !== 'cls') || forcedWork) await abortAll(room.id);
     if (command) return reply(res, 200, await handleCommand(room, command, data));
+    if (room.studio && !forcedWork && (!data.target || data.target === 'all')) return reply(res, 202, await studioSend(room, text, data));
     const requestedAuto = data.target === 'auto';
     const named = namedParticipants(text, room);
     const tags = parseMentions(text, room);

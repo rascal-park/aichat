@@ -1,4 +1,6 @@
 const icons = {
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/>',
   gemini: '<path d="M12 3c.6 4.6 3.4 7.4 8 8-4.6.6-7.4 3.4-8 9-.6-5.6-3.4-8.4-8-9 4.6-.6 7.4-3.4 8-8Z"/>',
   qwen: '<path d="m12 3 7.8 4.5v9L12 21l-7.8-4.5v-9L12 3Z"/><path d="m8 10 4 2.4 4-2.4m-4 2.4V17"/>',
   brand: '<path d="M20 10.8a7.2 7.2 0 0 1-7.6 7.1 9 9 0 0 1-2.1-.3L6 20l.8-3.5A6.6 6.6 0 0 1 4.5 11 7.3 7.3 0 0 1 12.3 4a7.2 7.2 0 0 1 7.7 6.8Z"/><path d="M8.5 11h.1m3.7 0h.1m3.7 0h.1" stroke-width="2.5"/>',
@@ -23,10 +25,11 @@ const icons = {
   download: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
   summary: '<path d="M6 4h12v16H6z"/><path d="M9 8h6m-6 4h6m-6 4h3"/>',
   gpt: '<path d="M12 3v5m0 8v5M3 12h5m8 0h5M5.6 5.6l3.3 3.3m6.2 6.2 3.3 3.3m0-12.8-3.3 3.3m-6.2 6.2-3.3 3.3"/><circle cx="12" cy="12" r="2"/>',
+  agy: '<path d="M12 3 4.5 7.5v9L12 21l7.5-4.5v-9z"/><path d="M12 8.5v7M8.8 10.3 12 12l3.2-1.7"/>',
   claude: '<path d="m12 3 .8 5.5L17 5l-2 5.1 5.7-1.2-4.6 3.4 5 2.3-5.7.2 2.7 4.7-4.8-2.8-.1 5.3-2.1-5-3.2 4.5 1-5.3-5.2 1.8 3.9-3.9-5.4-1 5.5-1.4-4-3.8 5.1 2-1-5.3 3.3 4.3Z"/>',
 };
 
-const modelNames = { gpt: 'GPT', claude: 'Claude', qwen: 'Qwen', gemini: 'Gemini' };
+const modelNames = { gpt: 'GPT', claude: 'Claude', qwen: 'Qwen', gemini: 'Gemini', agy: '안티그라비티' };
 const geminiWarning = 'Gemini는 무료 계정이면 대화 내용이 구글 모델 학습에 쓰일 수 있습니다. 회사 작업에는 초대하지 마세요. 채팅 전용이며 PC 접근과 이미지는 주어지지 않습니다.';
 // Only Claude and GPT staff the studio. Qwen and Gemini stay supported by the server but are hidden here.
 const models = ['claude', 'gpt'];
@@ -38,8 +41,8 @@ const accessOptions = {
   full: ['전체 권한', '현재 PC 계정 권한으로 파일을 변경하거나 명령을 실행할 수 있습니다.'],
 };
 const $ = id => document.getElementById(id);
-// The studio team (staff.mjs): Claude and GPT each hold one job in a studio room.
-const staffRole = id => state.staff?.roles?.[id];
+// The studio (staff.mjs): Claude holds the production jobs, the designers sit at the Antigravity desk.
+const staffRole = id => state.staff?.roles?.[id] || state.staff?.roles?.[state.staff?.legacy?.[id]];
 function staffOf(current, provider) {
   return staffRole(current?.staff?.[provider]);
 }
@@ -48,20 +51,25 @@ function displayName(current, provider) {
   return role ? `${modelNames[provider]} · ${role.title}` : modelNames[provider] || provider;
 }
 // Who does what. Shown when a room is created and in the studio dialog.
-function roleTable() {
+function roleTable(concept = 'game') {
   const table = element('div', 'role-table');
-  for (const [provider, id] of Object.entries(state.staff?.crew || {})) {
-    const role = staffRole(id);
-    if (!role) continue;
-    const card = element('div', `role-card ${provider}`);
+  const seats = state.staff?.concepts?.[concept]?.seats || {};
+  for (const [seat, info] of Object.entries(seats)) {
+    const card = element('div', `role-card ${seat}`);
     const head = element('div', 'role-head');
-    head.append(avatar(provider), element('strong', '', modelNames[provider]), element('span', 'staff-tag', role.title));
-    const list = element('ul', 'role-areas');
-    list.append(...role.areas.map(area => element('li', '', area)));
-    card.append(head, list);
+    head.append(avatar(seat), element('strong', '', info.label), element('span', 'staff-tag', seat === 'agy' ? '디자인 데스크 (파일 주고받기)' : '채팅으로 바로 답변'));
+    card.append(head);
+    for (const id of info.roles) {
+      const role = staffRole(id);
+      if (!role) continue;
+      const list = element('ul', 'role-areas');
+      list.append(...role.areas.map(area => element('li', '', area)));
+      card.append(element('div', 'role-job', `@${role.short} · ${role.title}`), list);
+    }
     table.append(card);
   }
-  table.append(element('p', 'permission-hint', '질문하시면 두 AI가 서로의 역할을 알고, 담당 영역이면 답하고 아니면 [패스]합니다. 둘에 걸친 일은 각자 맡은 부분만 답합니다.'));
+  const leadName = concept === 'si' ? 'PM' : '총괄 PD';
+  table.append(element('p', 'permission-hint', `@개발, @디자이너처럼 직무를 지목하면 그 직무가 답합니다. 지목하지 않으면 ${leadName}가 받아서 필요하면 디자이너에게 요청서를 보냅니다. @모든 사용자(@회의)는 전체 회의입니다. 안티그라비티는 요청서 파일로 일을 받고, 저장한 답변이 채팅에 자동으로 나타납니다.`));
   return table;
 }
 // Native folder chooser on this PC, for the work folder fields.
@@ -98,7 +106,7 @@ const imageMimes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const expanded = new Set();
 let logOpen = false;
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-let state = { rooms: [], accounts: {}, studio: {}, staff: { roles: {}, crew: {} }, commands: [] };
+let state = { rooms: [], accounts: {}, studio: {}, staff: { roles: {}, concepts: {}, legacy: {} }, commands: [] };
 let activeId = localStorage.getItem('ai-chat-room');
 let usageOpen = !matchMedia('(max-width: 820px)').matches;
 let bubbleElements = new Map();
@@ -578,7 +586,7 @@ function inline(text, parent, depth = 0, inLink = false) {
 
 // "@Claude", "@GPT", "@모든 사용자" and job tags are shown as highlighted chips.
 function paintMentions(node, text) {
-  const words = ['모든 사용자', '모든사용자', '모두', '전체', 'everyone', 'all', 'claude', '클로드', '클로두', 'gpt', 'codex', '코덱스', '지피티',
+  const words = ['모든 사용자', '모든사용자', '모두', '전체', '회의', '팀', 'everyone', 'all', '안티그라비티', 'antigravity', 'agy', 'claude', '클로드', '클로두', 'gpt', 'codex', '코덱스', '지피티',
     ...Object.values(state.staff?.roles || {}).flatMap(role => [role.title.replace(/\s+/g, ''), role.short, ...role.aliases])]
     .sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const parts = [];
@@ -681,7 +689,7 @@ async function copyText(text) {
 
 function authorName(msg) {
   const role = staffRole(msg.staff);
-  return role ? `${modelNames[msg.role]} (${role.title})` : modelNames[msg.role];
+  return role ? `${modelNames[msg.role]} (${msg.meeting ? '전체 회의' : role.title})` : modelNames[msg.role];
 }
 
 function speakerTitle(msg) {
@@ -758,7 +766,37 @@ function drawSummary(current, msg) {
   return card;
 }
 
+// A work request handed to the designers (the Antigravity seat) through files in the project folder.
+function drawDeskCard(msg, current) {
+  const request = current.desk?.requests?.find(item => item.id === msg.deskId);
+  const card = element('article', `system-note desk-card ${request?.status || ''}`);
+  const status = { pending: '답변 대기 중 · 안티그라비티가 처리해 답변 파일을 저장하면 여기에 자동으로 나타납니다', done: '답변이 도착했습니다', cancelled: '취소했습니다' }[request?.status] || '';
+  card.append(element('strong', '', `요청서 #${msg.deskId} · ${msg.text}`), element('div', 'desk-status', status));
+  if (request?.status === 'pending') {
+    const bar = element('div', 'desk-actions');
+    bar.append(
+      actionButton('secondary', '안티그라비티에 보낼 문장 복사', 'copy', () => copyText(request.prompt)),
+      actionButton('secondary', '요청서 열기', null, () => openFile(current.id, request.file, false)),
+      actionButton('secondary', '폴더', null, () => openFile(current.id, request.file, true)),
+      actionButton('secondary', '답변 직접 붙여넣기', null, () => {
+        const text = element('textarea');
+        text.rows = 10;
+        text.placeholder = '안티그라비티 채팅의 답변을 붙여 넣으세요';
+        showDialog(`요청서 #${request.id} 답변 붙여넣기`, '채팅에 올리기', [field('안티그라비티의 답변', text)], async () => {
+          await roomPost(current.id, 'desk', { id: request.id, text: text.value });
+        });
+      }),
+      actionButton('secondary', '취소', null, async () => {
+        try { await roomPost(current.id, 'desk', { id: request.id, cancel: true }); }
+        catch (error) { alertUser(error.message); }
+      }));
+    card.append(bar);
+  }
+  return card;
+}
+
 function drawMessage(msg, current) {
+  if (msg.kind === 'desk') return drawDeskCard(msg, current);
   if (msg.role === 'system') {
     const note = element('article', 'system-note md');
     note.append(renderMarkdown(msg.text));
@@ -773,7 +811,7 @@ function drawMessage(msg, current) {
   if (!mine) {
     const role = staffRole(msg.staff);
     const name = element('span', 'model-name', modelNames[msg.role]);
-    if (role) name.append(element('span', 'staff-tag', role.title));
+    if (role) name.append(element('span', 'staff-tag', msg.meeting ? '전체 회의' : role.title));
     if (msg.roleLabel) name.append(element('span', 'role-tag', msg.roleLabel));
     if (msg.model) name.append(element('span', 'actual-model', modelLabel(msg.role, msg.model)));
     content.append(name);
@@ -834,11 +872,11 @@ function drawTimeline(current) {
     const empty = element('div', 'empty-state');
     const decoration = element('div', 'empty-illustration');
     decoration.innerHTML = iconMarkup('brand');
-    empty.append(decoration, element('h2', '', current?.models.some(model => staffOf(current, model)) ? '대표님의 지시를 기다리고 있어요' : '대화를 시작해 보세요'),
+    empty.append(decoration, element('h2', '', current?.studio ? '대표님의 지시를 기다리고 있어요' : '대화를 시작해 보세요'),
       element('p', '', current?.models.length ?
-        (current.studio ? '아래에 요청을 입력하면 담당 AI가 답합니다. @개발 · @디자인처럼 한 명을 지목할 수도 있어요.' : '아래에 질문이나 함께 이야기하고 싶은 주제를 입력하세요.') :
+        (current.studio ? (current.concept === 'si' ? '아래에 요청을 입력하면 PM이 받습니다. @PL · @기획 · @개발 · @퍼블 · @디자인처럼 직무를 지목하거나 @회의로 모두의 의견을 들을 수 있어요.' : '아래에 요청을 입력하면 총괄 PD가 받습니다. @개발 · @기획 · @레벨 · @디자이너 · @픽셀처럼 직무를 지목하거나 @회의로 모두의 의견을 들을 수 있어요.') : '아래에 질문이나 함께 이야기하고 싶은 주제를 입력하세요.') :
         'GPT, Claude, Qwen, Gemini 중 대화에 참여할 AI를 초대하세요.'));
-    if (current?.studio) empty.append(roleTable());
+    if (current?.studio) empty.append(roleTable(current.concept));
     if (current && !current.models.length) empty.append(actionButton('primary', '참가자 초대', 'invite', openInvite));
     timeline.replaceChildren(...(divider ? [divider] : []), empty);
     return;
@@ -985,7 +1023,7 @@ function render(forceScroll = false) {
       const chip = element('span', `member ${model}`, role ? `${engine} · ${role.title}` : engine);
       if (role) chip.title = role.areas.join('\n');
       return chip;
-    })] : []));
+    }), ...(current.studio && state.staff?.concepts?.[current.concept]?.seats?.agy ? [Object.assign(element('span', 'member agy', '안티그라비티 · 디자인 데스크'), { title: state.staff.concepts[current.concept].seats.agy.roles.map(id => staffRole(id)?.title).join(', ') })] : [])] : []));
   const previous = selectedTarget.value;
   selectedTarget.replaceChildren(new Option(current?.models.length ? '참가자 전체' : '참가자 없음', ''),
     ...(current?.models || []).map(model => new Option(displayName(current, model), model)));
@@ -1023,7 +1061,7 @@ function field(label, input) {
 function openInvite() {
   const current = room();
   if (!current) return;
-  const checks = models.map(model => {
+  const checks = models.filter(model => !current.studio || model === 'claude').map(model => {
     const label = element('label', 'model-choice');
     const input = element('input');
     input.type = 'checkbox';
@@ -1121,22 +1159,24 @@ $('new-room').onclick = () => {
   access.value = 'ask';
   const accessHint = element('p', 'permission-hint', accessOptions.ask[1]);
   access.onchange = () => { accessHint.textContent = accessOptions[access.value][1]; };
-  const team = element('input');
-  team.type = 'checkbox';
-  team.checked = true;
-  const teamLabel = element('label', 'model-choice', '게임 개발 팀 (Claude + GPT, 역할 분담)');
-  teamLabel.append(team);
+  // The room's concept: who is on the team. General rooms keep the free chat of the app.
+  const concept = element('select');
+  concept.replaceChildren(new Option('게임 개발 스튜디오', 'game'), new Option('SI 업체', 'si'), new Option('일반 대화 (역할 없음)', 'general'));
   const table = element('div');
-  const drawTable = () => table.replaceChildren(...(team.checked ? [roleTable()] : []));
-  team.onchange = drawTable;
+  const drawTable = () => table.replaceChildren(...(concept.value === 'general' ? [] : [roleTable(concept.value)]));
+  concept.onchange = () => {
+    drawTable();
+    input.placeholder = concept.value === 'si' ? '예: OO사 쇼핑몰 구축' : '예: 퍼즐 게임 개발';
+  };
   drawTable();
   showDialog('새 대화방', '만들기', [
     field('대화방 이름', input),
-    field('작업 폴더 (게임 프로젝트)', folderField(folder)),
-    field('Claude·GPT의 PC 권한', access), accessHint,
-    teamLabel, table,
+    field('컨셉', concept),
+    field('작업 폴더 (프로젝트)', folderField(folder)),
+    field('Claude의 PC 권한', access), accessHint,
+    table,
   ], async () => {
-    const result = await post('rooms', { name: input.value, studio: team.checked, workDir: folder.value.trim(),
+    const result = await post('rooms', { name: input.value, concept: concept.value, workDir: folder.value.trim(),
       ...(folder.value.trim() ? { access: access.value } : {}) });
     selectRoom(result.id);
   });
@@ -1151,11 +1191,11 @@ function openStudio() {
   brief.maxLength = 6000;
   brief.rows = 8;
   brief.value = state.studio?.brief || '';
-  brief.placeholder = '장르, 핵심 재미, 타깃 유저, 엔진, 현재 진행 단계, 정해진 결정 사항 등을 적어 두면 두 AI가 항상 참고합니다.';
+  brief.placeholder = '게임이면 장르·핵심 재미·타깃·엔진, SI면 고객사·범위·일정·기술 스택, 그리고 현재 진행 단계와 정해진 결정 사항을 적어 두면 항상 참고합니다.';
   showDialog('프로젝트 정보와 역할', '저장', [
-    element('p', 'dialog-text', '여기 적은 내용은 게임 개발 팀 방의 Claude와 GPT가 답할 때 함께 받습니다.'),
+    element('p', 'dialog-text', '여기 적은 내용은 스튜디오·SI 방의 Claude가 답할 때와 디자이너 요청서에 함께 들어갑니다.'),
     field('프로젝트 이름', name), field('프로젝트 소개 (공유 컨텍스트)', brief),
-    field('역할 분담', roleTable()),
+    field('역할 분담', roleTable(room()?.concept || 'game')),
   ], async () => {
     await post('studio', { name: name.value, brief: brief.value });
   });
@@ -1172,6 +1212,22 @@ $('qwen-effort').onchange = async () => {
 };
 $('search').oninput = drawRooms;
 $('back').onclick = () => workspace.classList.add('show-rooms');
+// Dark is the default; the choice is kept in this browser.
+function paintTheme() {
+  const dark = document.documentElement.dataset.theme !== 'light';
+  const button = $('toggle-theme');
+  button.innerHTML = iconMarkup(dark ? 'sun' : 'moon');
+  const label = dark ? '라이트 모드로 전환' : '다크 모드로 전환';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+$('toggle-theme').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('aichat-theme', next); } catch { /* The choice just is not kept. */ }
+  paintTheme();
+};
+paintTheme();
 $('toggle-usage').onclick = () => { usageOpen = !usageOpen; renderUsage(); };
 $('close-usage').onclick = () => { usageOpen = false; renderUsage(); };
 $('refresh-accounts').onclick = async () => {
@@ -1235,6 +1291,19 @@ function commandEntries() {
 const mentionAlias = { claude: ['클로드', '클로두'], gpt: ['codex', '코덱스', '지피티'] };
 function mentionEntries() {
   const current = room();
+  if (current?.studio) {
+    const items = [{ kind: 'mention', text: '@회의', desc: '전체 회의: 모든 직무가 의견을 냅니다 (디자이너에게는 회의 안건 요청서가 갑니다)',
+      keys: ['회의', '모든사용자', '모두', '전체', 'all', 'everyone', '팀'] }];
+    for (const [seat, info] of Object.entries(state.staff?.concepts?.[current.concept]?.seats || {})) {
+      for (const id of info.roles) {
+        const role = staffRole(id);
+        if (!role) continue;
+        items.push({ kind: 'mention', text: `@${role.title.replace(/\s+/g, '')}`,
+          desc: `${info.label} · ${role.areas[0]}`, keys: [role.short, role.title.replace(/\s+/g, ''), ...role.aliases, seat === 'agy' ? '안티그라비티' : 'claude'].map(key => key.toLowerCase()) });
+      }
+    }
+    return items;
+  }
   const invited = current?.models.filter(model => models.includes(model)) || [];
   const items = invited.length > 1 ? [{ kind: 'mention', text: '@모든 사용자', desc: '방의 모든 AI에게 묻습니다',
     keys: ['모든사용자', '모두', '전체', 'all', 'everyone'] }] : [];

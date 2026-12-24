@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f7f8fc">
+  <meta name="theme-color" content="#12131c">
+  <meta name="color-scheme" content="dark light">
   <title>AI 톡</title>
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
@@ -33,6 +35,7 @@
         <div class="room-title"><h1 id="room-name">대화방</h1><div id="members" class="members"></div></div>
         <div class="header-actions">
           <button class="secondary invite" id="invite"><span data-icon="invite"></span><span>초대·모델·강도</span></button>
+          <button class="icon-button" id="toggle-theme" aria-label="라이트 모드로 전환" title="라이트 모드로 전환"></button>
           <button class="icon-button" id="toggle-usage" data-icon="chart" aria-label="계정 사용 한도 보기" aria-controls="usage-panel" aria-expanded="true"></button>
           <button class="secondary" id="clear-screen" title="화면의 대화만 지웁니다. AI의 맥락과 기록은 그대로입니다">화면 지우기</button>
           <button class="icon-button" id="export-room" data-icon="download" aria-label="대화 내보내기 (.md)" title="대화 내보내기 (.md)"></button>

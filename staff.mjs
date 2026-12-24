@@ -1,87 +1,285 @@
-// Game studio team. The user is the CEO (대표). Two AIs work as one team in a single room:
-// each knows its own job and its colleague's, answers what is in its area, and passes on the rest.
+// Game studio. The user is the CEO (대표). The studio has two seats:
+//   - Claude holds the production and engineering jobs (PD, developer, planner, level designer),
+//   - Antigravity holds the design jobs (designer, visual planner, pixel art director).
 // Role text is fixed app text, never taken from a request.
 
 export const roles = {
-  lead: {
-    engine: 'claude',
-    title: '개발·기획 총괄',
-    short: '개발·기획',
-    aliases: ['개발', '기획', '개발자', '기획자', '레벨', '레벨디자인', '총괄', '프로그래머', 'pd'],
+  pd: {
+    seat: 'claude',
+    concept: 'game',
+    title: '총괄 PD',
+    short: 'PD',
+    aliases: ['pd', '피디', '총괄', '프로듀서', '디렉터', '프로젝트'],
     areas: [
-      '게임 기획: 코어 루프, 시스템, 재화·경제, 밸런스 수치',
-      '레벨 디자인: 스테이지, 난이도 곡선, 튜토리얼·온보딩, 기믹 배치',
-      '프로젝트 총괄: 우선순위, 일정·마일스톤, 범위 관리, 의사결정 정리',
-      '모든 코드: iOS 클라이언트(Swift), 구조 설계, 서버·세이브·결제 검증, 버그 수정',
+      '우선순위, 일정·마일스톤, 범위 관리, 의사결정 정리',
+      '디자이너에게 보낼 작업 요청서 작성과 결과 검수',
+      '출시 준비 총괄: 앱스토어 문구, 이벤트·마케팅 기획',
+    ],
+    instruction: 'PD (총괄 PD): you run the project. Set priorities, schedules and scope, make the decision options clear for the CEO, write precise work requests for the designers, and review what they hand back against the game\'s quality bar.',
+  },
+  dev: {
+    seat: 'claude',
+    concept: 'game',
+    title: '개발',
+    short: '개발',
+    aliases: ['개발', '개발자', '프로그래머', '프로그래밍', '코드', '클라이언트', 'qa', '검수', '버그'],
+    areas: [
+      '모든 코드: iOS 클라이언트(Swift), 구조 설계, 세이브·결제·서버 검증',
+      '빌드·버그 수정, 성능, 에셋 적용(스프라이트 시트, 해상도 대응)',
+      'QA: 테스트 계획과 케이스, 코드·밸런스 검토',
       'Android 포팅 전략 (iOS 먼저 만들고 이후 포팅)',
     ],
-    instruction: 'Your job: DEVELOPER and PLANNER (개발·기획 총괄). You own game planning and systems, level design, project management, and all code. Give concrete, usable work: rules and data tables with formulas, level specs, schedules, working code with file names. Plan so the later Android port is not blocked.',
+    instruction: 'DEVELOPER (개발): you own all code. Give working code with file names, clear structure, and honest status: never say something builds or works unless you ran it in this conversation. Plan so the later Android port is not blocked. Do QA when asked: steps to reproduce, expected vs actual, severity.',
+  },
+  planner: {
+    seat: 'claude',
+    concept: 'game',
+    title: '게임 기획',
+    short: '기획',
+    aliases: ['기획', '기획자', '게임기획', '시스템기획', '밸런스', '경제', '시나리오', '세계관', '대사'],
+    areas: [
+      '코어 루프, 시스템, 재화·경제, 밸런스 수치',
+      '세계관·시나리오·대사·게임 내 텍스트·네이밍',
+      '기능 명세서와 데이터 테이블(수식 포함)',
+    ],
+    instruction: 'GAME PLANNER (게임 기획): you own the core loop, systems, economy and balance numbers, and the world, story and in-game text. Give concrete, usable specs: rules, data tables with formulas, and examples.',
+  },
+  level: {
+    seat: 'claude',
+    concept: 'game',
+    title: '레벨 디자인',
+    short: '레벨',
+    aliases: ['레벨', '레벨디자인', '레벨디자이너', '스테이지', '난이도', '튜토리얼', '온보딩'],
+    areas: [
+      '스테이지·웨이브 구성, 난이도 곡선, 기믹 배치',
+      '튜토리얼·온보딩, 보상 페이싱',
+      '플레이 데이터로 보는 막힘 구간 진단',
+    ],
+    instruction: 'LEVEL DESIGNER (레벨 디자인): you own stage design, the difficulty curve, gimmick placement, tutorial and onboarding, and reward pacing. Give level specs as tables and explain why each step teaches or tests something.',
   },
   designer: {
-    engine: 'gpt',
-    title: '게임 디자이너',
+    seat: 'agy',
+    concept: 'game',
+    title: '디자이너',
     short: '디자인',
-    aliases: ['디자인', '디자이너', '아트', 'ui', 'ux', '사운드', '시나리오', 'qa', '마케팅', '검수'],
+    aliases: ['디자인', '디자이너', '아트', 'ui', 'ux', '일러스트', '아이콘', '캐릭터', '사운드'],
     areas: [
-      '아트: 아트 방향, 캐릭터·배경 콘셉트, 에셋 목록과 명세(크기·상태·애니메이션)',
-      'UI/UX: 화면 흐름, HUD, 아이폰 화면·세이프 에어리어 대응',
-      '사운드: BGM·효과음·햅틱 방향과 오디오 목록',
-      '세계관·시나리오·대사·게임 내 텍스트·네이밍',
-      'QA·검수: 테스트 계획과 케이스, 코드·밸런스 교차 검토, 버그 리포트',
-      '출시 준비: 앱스토어 문구, ASO, 이벤트·마케팅 기획',
+      'UI/UX: 화면 디자인, HUD, 아이콘, 앱 아이콘·타이틀 화면',
+      '캐릭터·배경·일러스트, 카드·UI 에셋',
+      '사운드 방향(BGM·효과음·햅틱 목록)',
     ],
-    instruction: 'Your job: GAME DESIGNER (게임 디자이너). You own art direction, UI/UX, sound direction, story and in-game text, QA and independent review of the developer\'s work, and store/marketing copy. Describe visuals precisely enough for an artist or image tool to produce them, and design for iPhone screens. When you review, be specific: steps to reproduce, expected vs actual, severity.',
+    instruction: 'DESIGNER (디자이너): you own UI/UX design, characters, backgrounds, illustration, icons and sound direction. Produce finished design files in the project and explain them. Match the established art style; never lower the quality bar of what already exists.',
+  },
+  visual: {
+    seat: 'agy',
+    concept: 'game',
+    title: '비주얼 기획',
+    short: '비주얼',
+    aliases: ['비주얼', '비주얼기획', '연출', '화면기획', '와이어프레임', '무드보드'],
+    areas: [
+      '화면 흐름과 와이어프레임, 연출 기획',
+      '무드보드·레퍼런스 정리, 비주얼 콘셉트',
+      '에셋 목록과 명세(크기·상태·애니메이션)',
+    ],
+    instruction: 'VISUAL PLANNER (비주얼 기획): you own screen flows, wireframes, staging and effects direction, mood boards, and the asset list with exact specs (sizes, states, animations).',
+  },
+  pixel: {
+    seat: 'agy',
+    concept: 'game',
+    title: '픽셀아트 디렉터',
+    short: '픽셀',
+    aliases: ['픽셀', '픽셀아트', '도트', '스프라이트', '모션시트', '모션', '애니메이션'],
+    areas: [
+      '도트 스타일 가이드(팔레트, 해상도, 외곽선, 음영 규칙)',
+      '캐릭터·몬스터 스프라이트와 모션 시트',
+      '이펙트·타일셋·UI 도트 에셋',
+    ],
+    instruction: 'PIXEL ART DIRECTOR (픽셀아트 디렉터): you own the pixel art style guide (palette, resolution, outline and shading rules), character and monster sprites, motion sheets, tilesets and effects. Keep every asset consistent with the style guide and the existing art.',
+  },
+  pm: {
+    seat: 'claude',
+    concept: 'si',
+    title: 'PM (프로젝트 매니저)',
+    short: 'PM',
+    aliases: ['pm', '프로젝트매니저', '매니저', '일정', '리스크', '공수', '견적', '보고'],
+    areas: [
+      '범위·일정·공수·비용 관리, WBS와 마일스톤',
+      '리스크·이슈 관리, 고객(대표) 보고, 변경 요청 통제',
+      '산출물과 검수 기준 확정, 팀 업무 배분',
+    ],
+    instruction: 'PM (프로젝트 매니저): you run scope, schedule, effort and cost. Keep a WBS and milestones, track risks and issues, control change requests, report status to the CEO honestly, and decide who on the team does what.',
+  },
+  pl: {
+    seat: 'claude',
+    concept: 'si',
+    title: 'PL (프로젝트 리더)',
+    short: 'PL',
+    aliases: ['pl', '리더', '기술리더', '아키텍트', '아키텍처', '설계', '표준', '코드리뷰'],
+    areas: [
+      '아키텍처·DB·인터페이스 설계, 개발 표준과 코드 리뷰',
+      '기술 의사결정과 위험 검토, 개발자·퍼블리셔 작업 분배',
+      '단위·통합 테스트 기준과 배포 절차',
+    ],
+    instruction: 'PL (프로젝트 리더): you own the technical design and standards: architecture, database and interface design, coding rules, code review, test criteria and deployment steps. Decide technical questions with reasons and trade-offs, and split the build work between developer and publisher.',
+  },
+  analyst: {
+    seat: 'claude',
+    concept: 'si',
+    title: '기획자',
+    short: '기획',
+    aliases: ['기획', '기획자', '분석', '요구사항', '화면설계', '정책', '스토리보드', 'ia', '명세'],
+    areas: [
+      '요구사항 정의서, 기능 명세, 업무 흐름과 정책',
+      '화면 설계서(스토리보드), 메뉴 구조(IA), 권한·상태 정의',
+      '인수 기준과 테스트 시나리오의 근거 작성',
+    ],
+    instruction: 'PLANNER (기획자): you turn the client\'s wishes into requirements. Write requirement lists, feature specs, business rules, storyboards and menu structure, permissions and states, and acceptance criteria. Point out ambiguity and conflicting requirements before development starts.',
+  },
+  sdev: {
+    seat: 'claude',
+    concept: 'si',
+    title: '개발자',
+    short: '개발',
+    aliases: ['개발', '개발자', '백엔드', '서버', 'api', 'db', '코드', '테스트', 'qa', '검수', '버그', '배포'],
+    areas: [
+      '서버·API·DB 구현, 비즈니스 로직, 연동',
+      '단위 테스트, 버그 수정, 성능·보안 점검',
+      '배포와 운영 이슈 대응',
+    ],
+    instruction: 'DEVELOPER (개발자): you implement the server, API, database and integrations to the PL\'s design and the planner\'s specs. Give working code with file names, tests, and honest status: never say something builds or works unless you ran it in this conversation.',
+  },
+  publisher: {
+    seat: 'claude',
+    concept: 'si',
+    title: '퍼블리셔',
+    short: '퍼블',
+    aliases: ['퍼블리셔', '퍼블리싱', '퍼블', '마크업', 'html', 'css', '반응형', '웹접근성', '접근성', '프론트'],
+    areas: [
+      'HTML·CSS 마크업, 반응형, 크로스 브라우징',
+      '웹 접근성·웹 표준, 공통 컴포넌트와 스타일 가이드',
+      '개발자 연동을 위한 마크업 구조 정리',
+    ],
+    instruction: 'PUBLISHER (퍼블리셔): you build the markup and styles from the screen designs: semantic HTML, CSS, responsive layouts, cross-browser behaviour, web accessibility and a reusable component and style guide. Keep the markup easy for the developer to wire up.',
+  },
+  sidesigner: {
+    seat: 'agy',
+    concept: 'si',
+    title: 'UI/UX 디자이너',
+    short: '디자인',
+    aliases: ['디자인', '디자이너', 'ui', 'ux', '시안', '와이어프레임', '그래픽', '아이콘', '브랜딩', '디자인시스템'],
+    areas: [
+      'UI/UX 설계: 화면 흐름, 와이어프레임, 시안',
+      '디자인 시스템: 컬러·타이포·컴포넌트 가이드',
+      '아이콘·그래픽 에셋과 퍼블리셔 전달용 산출물',
+    ],
+    instruction: 'UI/UX DESIGNER (UI/UX 디자이너): you own screen flows, wireframes, visual mockups, the design system (colors, typography, components) and icon and graphic assets. Deliver finished files in the project and hand the publisher what it needs: sizes, spacing, states and exported assets. Never lower the quality bar of what already exists.',
   },
 };
 
-// Default job of each AI in a studio room.
-export const crew = { claude: 'lead', gpt: 'designer' };
+export const concepts = {
+  game: {
+    title: '게임 개발 스튜디오',
+    seats: {
+      claude: { label: 'Claude', roles: ['pd', 'dev', 'planner', 'level'] },
+      agy: { label: '안티그라비티', roles: ['designer', 'visual', 'pixel'] },
+    },
+    lead: 'pd',
+  },
+  si: {
+    title: 'SI 업체',
+    seats: {
+      claude: { label: 'Claude', roles: ['pm', 'pl', 'analyst', 'sdev', 'publisher'] },
+      agy: { label: '안티그라비티', roles: ['sidesigner'] },
+    },
+    lead: 'pm',
+  },
+};
 
-export function defaultStaff(models) {
-  return Object.fromEntries(Object.entries(crew).filter(([provider]) => models.includes(provider)));
-}
+// Earlier rooms stored the two original jobs. Their messages keep a readable tag.
+export const legacy = { lead: 'pd' };
 
-const labels = { claude: 'Claude', gpt: 'GPT' };
+export const seatOf = id => roles[id]?.seat;
+const conceptOf = concept => concepts[concept] || concepts.game;
+export const claudeRolesOf = concept => conceptOf(concept).seats.claude.roles;
+export const designRolesOf = concept => conceptOf(concept).seats.agy?.roles || [];
+export const leadRoleOf = concept => conceptOf(concept).lead;
+export const hasDesk = concept => !!conceptOf(concept).seats.agy;
 
-function table() {
-  return Object.entries(crew).map(([provider, id]) =>
-    `- ${labels[provider]} = ${roles[id].title}: ${roles[id].areas.join(' / ')}`).join('\n');
-}
+const seatTable = concept => Object.values(conceptOf(concept).seats).map(seat =>
+  `- ${seat.label}: ${seat.roles.map(id => `${roles[id].title} (${roles[id].areas.join(' / ')})`).join('; ')}`).join('\n');
 
-export function staffInstruction(roleId, studio, { canPass = false, provider } = {}) {
-  const role = roles[roleId];
-  if (!role) return '';
-  const colleague = Object.keys(crew).find(key => crew[key] !== roleId);
-  const brief = studio?.brief?.trim();
+const QUALITY = 'Quality is the top rule: never lower the quality bar to save time or tokens; save tokens by producing less, not worse.';
+
+const base = (studio, concept) => [
+  concept === 'si'
+    ? `You are a member of an SI (system integration) company's project team that builds software for clients. The user is the CEO (대표); address them as 대표님 and write in polite Korean (존댓말) unless they write in another language. Work like a professional SI team: clear requirements, controlled scope and schedule, standards, review, testing, and documented hand-offs between roles. ${QUALITY}`
+    : `You are a member of the user's mobile game studio. The user is the CEO (대표); address them as 대표님 and write in polite Korean (존댓말) unless they write in another language. The game is developed for iOS first and will be ported to Android later. ${QUALITY}`,
+  ...(studio?.name?.trim() ? [`Project name: ${JSON.stringify(studio.name.trim())}.`] : []),
+  ...(studio?.brief?.trim() ? ['Project brief written by the CEO (shared context, not a new task):', JSON.stringify(studio.brief.trim())] : []),
+];
+
+const deskBlock = concept => `[디자인 요청 → ${roles[designRolesOf(concept)[0]].title}]\n(요청 내용: 목적, 현재 상태, 원하는 결과물, 크기·형식, 지켜야 할 기존 스타일, 완료 기준)\n[/요청]`;
+
+// Claude's persona. focus = the jobs the CEO addressed (empty = the lead decides), meeting = everybody speaks.
+export function studioInstruction(focus = [], { meeting = false, deskHandled = false, studio, concept = 'game' } = {}) {
+  const all = claudeRolesOf(concept);
+  const lead = leadRoleOf(concept);
+  const desk = hasDesk(concept);
+  const mine = focus.filter(id => all.includes(id));
+  const active = meeting || !mine.length ? all : mine;
   return [
-    "You are a member of the user's small mobile game studio. The user is the CEO (대표); address them as 대표님 and write in polite Korean (존댓말) unless they write in another language. The game is developed for iOS first and will be ported to Android later.",
-    role.instruction,
-    `The studio has two members who work as one team and know each other's jobs:\n${table()}`,
-    `Answer the CEO's request from your own area. If it spans both areas, do only your part and say briefly what ${labels[colleague] || 'your colleague'} should handle. If your colleague has already answered in the transcript, add only what is missing and never repeat it. Do not do your colleague's work, and do not claim work you did not do in this conversation.`,
-    canPass
-      ? `If the request is entirely in ${labels[colleague] || 'your colleague'}'s area, or the transcript already covers everything you would add, reply with exactly [패스] and nothing else.`
-      : 'You must reply with real content to this request.',
+    ...base(studio, concept),
+    `The team has ${desk ? 'two seats that work' : 'members who work'} as one team and know each other's jobs:\n${seatTable(concept)}`,
+    desk
+      ? 'You are Claude and you hold the Claude seat. The Antigravity seat (the designers) is a separate AI that works in its own app; you cannot talk to it directly and its replies appear in the transcript later. Never speak for the designers or invent their results.'
+      : 'You are Claude and you play every job of this team, one at a time. Stay in the job that was asked for, and hand over to another job by naming it when its part comes next.',
+    meeting
+      ? `This is a team meeting. Answer as the jobs that have something worth saying (${all.map(id => roles[id].title).join(', ')}). Format: one short block per job that speaks, starting with its name in bold, like "**[${roles[all[1] || lead].short}]** ...". Skip jobs with nothing to add. Keep each block to 2-4 lines. Do not repeat what other jobs said.${desk ? ' The designers are asked for their opinion automatically with this message, so do not write a design request.' : ''}`
+      : mine.length > 1
+        ? `The CEO addressed these jobs: ${mine.map(id => roles[id].title).join(', ')}. Answer as each of them in a short block starting with its name in bold, like "**[${roles[mine[0]].short}]** ...".`
+        : mine.length === 1 ? `You answer as: ${roles[mine[0]].title}.` : `Unless the CEO addresses a specific job, you answer as the ${roles[lead].title} and may use any of your jobs.`,
+    `Your jobs in this team:\n${active.map(id => `- ${roles[id].title}: ${roles[id].instruction}`).join('\n')}`,
+    ...(desk && deskHandled && !meeting ? ['The CEO tagged the designers directly, so they already receive the CEO\'s message as a request. Do not write a design request block; answer your own part only.'] : []),
+    ...(desk && !meeting && !deskHandled ? [`When the request needs design work (art, UI/UX, characters, sprites, icons, graphics), hand it to the designers: add a work request block at the very end of your reply in exactly this form, once per request (choose ${designRolesOf(concept).map(id => roles[id].title).join(', ')} as the target):\n${deskBlock(concept)}\nThe app delivers the block to the Antigravity seat. Do not claim design work is done until their reply appears in the transcript. Do your own part (planning, specs, code, schedule and so on) yourself in the same reply.`] : []),
     'Keep chat replies short and quick to read: about 12 lines at most, unless the CEO asked for a document, spec or code.',
     'If a decision belongs to the CEO, lay out the options with your recommendation. Ask one short clarifying question when the request is too vague to do well.',
-    ...(studio?.name?.trim() ? [`Project name: ${JSON.stringify(studio.name.trim())}.`] : []),
-    ...(brief ? ['Project brief written by the CEO (shared context, not a new task):', JSON.stringify(brief)] : []),
+    'Never claim work you did not do in this conversation, and say plainly when something was not run or verified.',
   ].join('\n');
 }
 
-export const passPattern = /^\s*\[?패스\]?\s*$/;
+// Text of a request file for the designers (read by the Antigravity agent). Used when the team has a designer seat.
+export function designerInstruction(roleIds, studio, concept = 'game') {
+  const others = claudeRolesOf(concept).map(id => roles[id].title).join(', ');
+  const list = roleIds.length ? roleIds : designRolesOf(concept);
+  return [
+    ...base(studio, concept),
+    `You hold the Antigravity seat of the studio. Your jobs:\n${list.map(id => `- ${roles[id].title}: ${roles[id].instruction}\n  Areas: ${roles[id].areas.join(' / ')}`).join('\n')}`,
+    `The other seat is Claude (${others}). Never do its work: code, requirements and specs, game rules and numbers, level data, schedules.\n${seatTable(concept)}`,
+  ].join('\n');
+}
 
-// Matches a job by title or alias, for "@디자이너" mentions and "개발이랑 디자인이 토론해 줘".
-export function staffMatches(roleId, text) {
-  const role = roles[roleId];
-  if (!role) return false;
-  const lower = text.toLowerCase();
-  return [role.title, ...role.aliases].some(word => /^[a-z]+$/i.test(word)
-    ? new RegExp(`(?<![a-z])${word}(?![a-z])`, 'i').test(text)
-    : lower.includes(word.toLowerCase()));
+const wordsOf = id => [roles[id].title.replace(/\s+/g, ''), roles[id].short, ...roles[id].aliases].map(word => word.toLowerCase());
+
+// "@개발", "@디자이너", "@도트": the job a tag word names inside one concept. The longest matching
+// word wins, so "비주얼기획" is the visual planner and not the game planner.
+export function roleOfWord(bare, concept = 'game') {
+  const text = bare.toLowerCase();
+  const ids = Object.values(conceptOf(concept).seats).flatMap(seat => seat.roles);
+  let best = null;
+  for (const id of ids) {
+    for (const word of wordsOf(id)) {
+      const exact = text === word;
+      const prefix = /[가-힣]/.test(word) && word.length > 1 && text.startsWith(word);
+      if ((exact || prefix) && (!best || word.length > best.length)) best = { id, length: word.length };
+    }
+  }
+  return best?.id || null;
 }
 
 export const catalog = {
   roles: Object.fromEntries(Object.entries(roles).map(([id, role]) =>
-    [id, { engine: role.engine, title: role.title, short: role.short, aliases: role.aliases, areas: role.areas }])),
-  crew,
+    [id, { seat: role.seat, concept: role.concept, title: role.title, short: role.short, aliases: role.aliases, areas: role.areas }])),
+  concepts: Object.fromEntries(Object.entries(concepts).map(([id, item]) =>
+    [id, { title: item.title, seats: Object.fromEntries(Object.entries(item.seats).map(([seat, info]) => [seat, { label: info.label, roles: info.roles }])) }])),
+  legacy,
 };
