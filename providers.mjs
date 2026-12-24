@@ -81,6 +81,9 @@ const claudeArgs = [
   '--no-session-persistence',
 ];
 
+// One "turn" is one round of tool use. Long jobs (reading many files, building a page) need many.
+const claudeMaxTurns = Math.min(500, Math.max(10, Number(process.env.aiChatMaxTurns) || 120));
+
 function claudeSessionArgs(mode) {
   const tools = mode === 'chat' ? '' : 'Read,Glob,Grep,Edit,Write,NotebookEdit,Bash,PowerShell';
   const settings = { disableAllHooks: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true };
@@ -89,7 +92,7 @@ function claudeSessionArgs(mode) {
   return [
     ...claudeArgs, '--tools', tools, '--settings', JSON.stringify(settings),
     ...(permissionMode ? ['--permission-mode', permissionMode, '--input-format', 'stream-json',
-      '--permission-prompt-tool', 'stdio', '--max-turns', '24'] : ['--max-turns', '1']),
+      '--permission-prompt-tool', 'stdio', '--max-turns', String(claudeMaxTurns)] : ['--max-turns', '1']),
   ];
 }
 
@@ -702,6 +705,9 @@ export function ask(provider, prompt, cwd, {
       } else if (event.type === 'result') {
         usage = claudeUsage(event.usage) || usage;
         if (!event.is_error && event.result) publish(event.result);
+        if (event.is_error && /max_turns/.test(event.subtype || '')) {
+          return finish(`한 번에 도구를 쓸 수 있는 횟수(${claudeMaxTurns}회)를 다 써서 작업이 멈췄습니다. 지금까지 한 일은 그대로 남아 있으니 "계속해 줘"라고 보내면 이어서 합니다.`);
+        }
         finish(event.is_error ? event.result || event.errors?.join(' ') || event.subtype : undefined);
       }
     }
