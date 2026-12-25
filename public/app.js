@@ -26,6 +26,7 @@ const icons = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
   retry: '<path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15m0 5v-5h5"/>',
+  reply: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v3"/>',
   download: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
   summary: '<path d="M6 4h12v16H6z"/><path d="M9 8h6m-6 4h6m-6 4h3"/>',
   gpt: '<path d="M12 3v5m0 8v5M3 12h5m8 0h5M5.6 5.6l3.3 3.3m6.2 6.2 3.3 3.3m0-12.8-3.3 3.3m-6.2 6.2-3.3 3.3"/><circle cx="12" cy="12" r="2"/>',
@@ -111,8 +112,9 @@ const drafts = new Map();
 const deciding = new Set();
 // Images waiting to be sent, per room. Each is { data (base64), type, name, url (data URL for preview) }.
 const attached = new Map();
-const maxImages = 4;
+const maxImages = 20;
 const maxImageBytes = 4.5 * 1024 * 1024;
+const maxTotalImageBytes = 17 * 1024 * 1024;
 const imageMimes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const expanded = new Set();
 let logOpen = false;
@@ -251,7 +253,10 @@ async function addImages(files) {
   try {
     for (const file of list) {
       if (pending.length >= maxImages) throw new Error(`이미지는 한 번에 ${maxImages}장까지 첨부할 수 있습니다.`);
-      pending.push(await prepareImage(file));
+      const prepared = await prepareImage(file);
+      const total = pending.reduce((sum, item) => sum + item.data.length * 0.75, 0) + prepared.data.length * 0.75;
+      if (total > maxTotalImageBytes) throw new Error('이미지는 한 번에 합쳐서 17MB까지 첨부할 수 있습니다. 장수를 줄여서 나눠 보내세요.');
+      pending.push(prepared);
     }
   } catch (error) {
     alertUser(error.message);
@@ -347,8 +352,12 @@ function deskUsageCard(current) {
   card.append(head, element('p', 'access-line', `이 방의 PC 권한: ${agyAccessOptions[current.access?.agy || 'ask'][0]}`));
   if (!agy?.ready) card.append(element('p', 'access-line', `작업 중 ${requests.filter(item => item.running).length}건 · 대기 ${count('pending')}건 · 답변 도착 ${count('done')}건`));
   // Pro plans have a five-hour and a weekly limit; show every one agy reports.
-  for (const [key, label] of [['fiveHour', '5시간 한도'], ['week', '주간 한도']]) {
-    const quota = agy?.limits?.[key];
+  // agy lists two model groups, each with its own limits: Gemini (Helium, Neon, Carbon...) and Claude/GPT.
+  const hasOther = Boolean(agy?.limits?.other);
+  const rows = [['fiveHour', hasOther ? 'Gemini · 5시간 한도' : '5시간 한도', agy?.limits], ['week', hasOther ? 'Gemini · 주간 한도' : '주간 한도', agy?.limits],
+    ...(hasOther ? [['fiveHour', 'Claude·GPT · 5시간 한도', agy.limits.other], ['week', 'Claude·GPT · 주간 한도', agy.limits.other]] : [])];
+  for (const [key, label, source] of rows) {
+    const quota = source?.[key];
     if (!agy?.ready) continue;
     if (!Number.isFinite(quota?.remaining)) {
       const row = element('div', 'quota-row');
@@ -883,6 +892,12 @@ function messageActions(current, msg) {
     bar.append(button);
     return button;
   };
+  if (msg.text && msg.role !== 'user' && msg.kind !== 'compact') {
+    add('reply', '답장', () => addReply(current, [msg]));
+    // Several answers to one question: reply to all of them at once.
+    const group = answerGroup(current, msg);
+    if (group.length > 1) add('reply', `모두에게 답장 (${group.length})`, () => addReply(current, group));
+  }
   if (msg.text) add('copy', '복사', () => copyText(msg.text));
   if (msg.text && msg.kind !== 'compact') add('summary', '결정으로 기록', () => openDecision(current, msg.text));
   // A reply cut off by closing the app can be continued.
@@ -1044,8 +1059,10 @@ function drawMessage(msg, current) {
   }
   const line = element('div', 'message-line');
   const bubble = element('div', `bubble${mine ? '' : ' md'}${msg.status === 'streaming' ? ' streaming' : ''}`);
-  paintBubble(bubble, msg);
-  if (mine && !msg.text && msg.images?.length) bubble.hidden = true;
+  const split = mine ? splitReply(msg.text) : null;
+  if (split?.quotes.length) content.append(...split.quotes.map(quote => element('div', 'reply-quote', quote)));
+  paintBubble(bubble, split ? { ...msg, text: split.body } : msg);
+  if (mine && !split?.body && msg.images?.length) bubble.hidden = true;
   bubbleElements.set(msg.id, bubble);
   const stamp = element('time', 'msg-time', time.format(msg.createdAt));
   stamp.dateTime = new Date(msg.createdAt).toISOString();
@@ -1085,7 +1102,7 @@ function drawTimeline(current) {
     decoration.innerHTML = iconMarkup('brand');
     empty.append(decoration, element('h2', '', current?.studio ? '대표님의 지시를 기다리고 있어요' : '대화를 시작해 보세요'),
       element('p', '', current?.models.length ?
-        (current.studio ? (current.concept === 'si' ? '아래에 요청을 입력하면 PM이 받습니다. @PL · @기획 · @개발 · @퍼블 · @디자인처럼 직무를 지목하거나 @회의로 모두의 의견을 들을 수 있어요.' : '아래에 요청을 입력하면 총괄 PD가 받습니다. @개발 · @기획 · @레벨 · @디자이너 · @픽셀처럼 직무를 지목하거나 @회의로 모두의 의견을 들을 수 있어요.') : '아래에 질문이나 함께 이야기하고 싶은 주제를 입력하세요.') :
+        (current.studio ? (current.concept === 'si' ? '아래에 요청을 입력하면 PM이 받습니다. @PL · @기획 · @개발 · @퍼블 · @디자인처럼 직무를 지목하거나 @회의로 모두의 의견을 들을 수 있어요.' : '아래에 요청을 입력하면 총괄 PD가 받습니다. @개발 · @기획 · @레벨 · @음향 · @작곡 · @효과음 · @디자이너 · @픽셀처럼 직무를 지목하거나 @회의로 모두의 의견을 들을 수 있어요.') : '아래에 질문이나 함께 이야기하고 싶은 주제를 입력하세요.') :
         'GPT, Claude, Qwen, Gemini 중 대화에 참여할 AI를 초대하세요.'));
     if (current?.studio) empty.append(roleTable(current.concept));
     if (current && !current.models.length) empty.append(actionButton('primary', '참가자 초대', 'invite', openInvite));
@@ -1244,6 +1261,7 @@ function render(forceScroll = false) {
   $('effort-wrap').hidden = !current?.models.includes('qwen');
   $('qwen-effort').value = current?.qwenEffort || 'fast';
   composer.placeholder = current?.running ? '작업 중인 AI에게 보내면 그 응답을 멈추고, 끝난 AI에게만 보내면 따로 시작합니다' : '메시지 입력 · @로 AI 지목 · /로 명령어';
+  drawReplyBar(current);
   drawActivity(current);
   drawApprovals(current);
   drawAttachments();
@@ -1353,6 +1371,10 @@ function openPCSettings() {
   const agySelect = element('select');
   const agyHint = element('p', 'permission-hint');
   const agyAllow = element('textarea');
+  const agyBrowser = Object.assign(element('input'), { type: 'checkbox', checked: Boolean(current.agyBrowser), disabled: readonly });
+  const agyBrowserField = element('label', 'check-field');
+  agyBrowserField.append(agyBrowser, element('span', '', '안티그라비티가 내 Chrome 화면을 제어해도 됨 (구글 플로우 같은 웹 작업)'));
+  const agyBrowserHint = element('p', 'permission-hint', '안티그라비티가 브라우저 에이전트로 페이지를 열고 클릭·입력·파일 첨부를 합니다. 먼저 Chrome에서 chrome://inspect/#remote-debugging 을 열어 원격 디버깅을 켜 두세요. 로그인과 비밀번호, 보안 문자는 직접 하셔야 하고, 생성 버튼은 대표님이 시킬 때만 누릅니다. 읽기 전용(대화만) 권한에서는 쓸 수 없습니다.');
   if (hasAgy) {
     agySelect.replaceChildren(...Object.entries(agyAccessOptions).map(([value, [label]]) => new Option(label, value)));
     agySelect.value = current.access?.agy || 'ask';
@@ -1371,7 +1393,7 @@ function openPCSettings() {
   directory.disabled = readonly;
   showDialog('이 대화방의 PC 권한', readonly ? '닫기' : '저장', [
     ...modes.filter(({ model }) => !current.studio || current.models.includes(model)).flatMap(({ model, select, hint }) => [field(`${modelNames[model]} 권한`, select), hint]),
-    ...(hasAgy ? [field('안티그라비티 권한', agySelect), agyHint, field('안티그라비티가 실행해도 되는 명령', agyAllow)] : []),
+    ...(hasAgy ? [field('안티그라비티 권한', agySelect), agyHint, field('안티그라비티가 실행해도 되는 명령', agyAllow), agyBrowserField, agyBrowserHint] : []),
     field('작업 폴더', folderField(directory)),
     ...(readonly ? [element('p', 'dialog-text', '응답을 중지하면 권한과 폴더를 변경할 수 있습니다.')] : []),
   ], async () => {
@@ -1379,7 +1401,7 @@ function openPCSettings() {
     await roomPost(current.id, 'access', {
       workDir: directory.value.trim(),
       access: { ...Object.fromEntries(modes.map(({ model, select }) => [model, select.value])), ...(hasAgy ? { agy: agySelect.value } : {}) },
-      ...(hasAgy ? { agyAllow: agyAllow.value.split('\n').map(line => line.trim()).filter(Boolean) } : {}),
+      ...(hasAgy ? { agyAllow: agyAllow.value.split('\n').map(line => line.trim()).filter(Boolean), agyBrowser: agyBrowser.checked } : {}),
     });
   });
 }
@@ -1651,7 +1673,9 @@ $('composer').onsubmit = async event => {
   busy = true;
   resizeComposer();
   try {
-    await roomPost(current.id, 'send', { text, target, flow: $('flow').value, ...(images.length ? { images } : {}) });
+    await roomPost(current.id, 'send', { text: withReplyQuotes(current.id, text), target, flow: $('flow').value, ...(images.length ? { images } : {}) });
+    replies.delete(current.id);
+    drawReplyBar(current);
     attached.delete(current.id);
     drawAttachments();
     if (current.id === activeId && composer.value.trim() === text) { composer.value = ''; closeMenu(); }
@@ -1768,38 +1792,161 @@ function ownerChoices(current) {
   return current.models.map(model => displayName(current, model));
 }
 
-function drawTasks(current, body) {
-  const form = element('form', 'board-form');
-  const title = Object.assign(element('input'), { placeholder: '할 일 (예: 시작 화면 시안)', maxLength: 120 });
+// ---- Task board: kanban columns, per-person view, filters, drag and drop ----
+let taskView = 'kanban';      // 'kanban' | 'people'
+let taskFilter = 'all';       // 'all' | '' (unassigned) | owner name
+let boardWide = false;
+const taskColumns = [['todo', '할 일'], ['doing', '진행 중'], ['done', '완료']];
+const priorityText = { high: '높음', low: '낮음' };
+const ownerColor = name => `hsl(${[...name].reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) % 360, 7)} 55% 48%)`;
+const todayText = () => new Date().toLocaleDateString('sv-SE');
+
+function ownerBadge(name) {
+  const badge = element('span', 'owner-badge', name ? [...name.replace(/\s+/g, '')][0] : '–');
+  if (name) badge.style.background = ownerColor(name);
+  badge.title = name || '담당 없음';
+  return badge;
+}
+
+function openTask(current, task) {
+  const title = Object.assign(element('input'), { value: task?.title || '', maxLength: 120, placeholder: '할 일 제목' });
   const owner = element('select');
-  owner.append(new Option('담당 없음', ''), ...ownerChoices(current).map(name => new Option(name, name)));
-  form.append(title, owner, Object.assign(element('button', 'primary', '추가'), { type: 'submit' }));
-  form.onsubmit = event => {
-    event.preventDefault();
-    if (!title.value.trim()) return;
-    attempt(() => roomPost(current.id, 'task', { op: 'add', title: title.value, owner: owner.value }));
-  };
-  body.append(form);
-  const tasks = current.tasks || [];
-  if (!tasks.length) body.append(element('p', 'board-hint', '아직 할 일이 없습니다. 위에서 추가하거나, 직원에게 "할 일에 올려 줘"라고 하면 PD가 `[할 일: …]` 줄로 올립니다. 열린 할 일은 모든 AI가 항상 보고 있습니다.'));
-  for (const [status, label] of [['doing', '진행 중'], ['todo', '할 일'], ['done', '완료']]) {
-    const list = tasks.filter(task => task.status === status);
-    if (!list.length) continue;
-    body.append(element('div', 'board-group', `${label} ${list.length}`));
-    const ul = element('ul', 'board-list');
-    for (const task of (status === 'done' ? list.slice(-8).reverse() : list)) {
-      const li = element('li', `board-item ${status}`);
-      li.append(element('span', 'board-title', task.title));
-      if (task.owner) li.append(element('span', 'board-chip', task.owner));
-      const move = (to, text) => li.append(miniButton(text, () => attempt(() => roomPost(current.id, 'task', { op: 'move', id: task.id, status: to }))));
-      if (status === 'todo') { move('doing', '시작'); move('done', '완료'); }
-      if (status === 'doing') { move('done', '완료'); move('todo', '되돌리기'); }
-      if (status === 'done') move('todo', '다시 열기');
-      li.append(miniButton('삭제', () => attempt(() => roomPost(current.id, 'task', { op: 'remove', id: task.id }))));
-      ul.append(li);
-    }
-    body.append(ul);
+  const names = [...new Set([...(ownerChoices(current)), ...(task?.owner ? [task.owner] : [])])];
+  owner.append(new Option('담당 없음', ''), ...names.map(name => new Option(name, name)));
+  owner.value = task?.owner || (taskFilter && taskFilter !== 'all' ? taskFilter : '');
+  const priority = element('select');
+  priority.append(new Option('보통', ''), new Option('높음', 'high'), new Option('낮음', 'low'));
+  priority.value = task?.priority || '';
+  const due = Object.assign(element('input'), { type: 'date', value: task?.due || '' });
+  const note = Object.assign(element('textarea'), { rows: 4, value: task?.note || '', maxLength: 500, placeholder: '메모 (선택)' });
+  const body = [field('제목', title), field('담당', owner), field('우선순위', priority), field('마감일', due), field('메모', note)];
+  if (task) {
+    const remove = Object.assign(element('button', 'secondary danger-text', '이 카드 삭제'), { type: 'button' });
+    remove.onclick = () => attempt(async () => { await roomPost(current.id, 'task', { op: 'remove', id: task.id }); dialog.close(); });
+    body.push(remove);
   }
+  showDialog(task ? '카드 수정' : '새 카드', task ? '저장' : '추가', body, async () => {
+    if (!title.value.trim()) throw new Error('제목을 입력하세요.');
+    const fields = { title: title.value, owner: owner.value, priority: priority.value, due: due.value, note: note.value };
+    await roomPost(current.id, 'task', task ? { op: 'edit', id: task.id, ...fields } : { op: 'add', ...fields });
+  });
+  title.focus();
+}
+
+function taskCard(current, task) {
+  const card = element('li', `task-card ${task.status}`);
+  card.draggable = true;
+  card.dataset.id = task.id;
+  card.ondragstart = event => { event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); };
+  card.ondragend = () => card.classList.remove('dragging');
+  const top = element('div', 'task-top');
+  if (task.priority) top.append(element('span', `priority ${task.priority}`, priorityText[task.priority]));
+  top.append(element('span', 'task-title', task.title));
+  card.append(top);
+  if (task.note) card.append(element('p', 'task-note', task.note));
+  const foot = element('div', 'task-foot');
+  foot.append(ownerBadge(task.owner), element('span', 'task-owner', task.owner || '담당 없음'));
+  if (task.due) {
+    const late = task.status !== 'done' && task.due < todayText();
+    foot.append(element('span', `task-due${late ? ' late' : ''}`, `${late ? '지연 · ' : ''}${task.due.slice(5).replace('-', '/')}`));
+  }
+  card.append(foot);
+  // Moving without a mouse drag (touch, keyboard): a small status picker.
+  const move = element('select', 'task-move');
+  move.setAttribute('aria-label', '상태 바꾸기');
+  for (const [value, label] of taskColumns) move.append(new Option(label, value));
+  move.value = task.status;
+  move.onclick = event => event.stopPropagation();
+  move.onchange = () => attempt(() => roomPost(current.id, 'task', { op: 'move', id: task.id, status: move.value }));
+  foot.append(move);
+  card.onclick = () => openTask(current, task);
+  return card;
+}
+
+function dropZone(current, list, status) {
+  list.ondragover = event => { event.preventDefault(); list.classList.add('over'); };
+  list.ondragleave = () => list.classList.remove('over');
+  list.ondrop = event => {
+    event.preventDefault();
+    list.classList.remove('over');
+    const id = event.dataTransfer.getData('text/plain');
+    const task = (current.tasks || []).find(item => item.id === id);
+    if (task && task.status !== status) attempt(() => roomPost(current.id, 'task', { op: 'move', id, status }));
+  };
+}
+
+function drawTasks(current, body) {
+  const tasks = current.tasks || [];
+  const bar = element('div', 'task-bar');
+  const add = Object.assign(element('button', 'primary mini', '+ 카드 추가'), { type: 'button', onclick: () => openTask(current, null) });
+  const views = element('div', 'seg');
+  for (const [view, label] of [['kanban', '보드'], ['people', '담당자별']]) {
+    const button = Object.assign(element('button', taskView === view ? 'active' : '', label), { type: 'button' });
+    button.onclick = () => { taskView = view; boardSig = ''; renderBoard(); };
+    views.append(button);
+  }
+  const wide = Object.assign(element('button', 'secondary mini', boardWide ? '좁게' : '넓게'), { type: 'button', title: '보드 창 너비 바꾸기' });
+  wide.onclick = () => { boardWide = !boardWide; boardSig = ''; renderBoard(); };
+  bar.append(add, views, wide);
+  body.append(bar);
+
+  // Filter chips: everyone, each person with cards, and cards without an owner.
+  const people = [...new Set([...ownerChoices(current), ...tasks.map(task => task.owner).filter(Boolean)])];
+  const countOf = name => tasks.filter(task => name === 'all' ? true : (task.owner || '') === name).length;
+  const chips = element('div', 'task-chips');
+  const chip = (value, label) => {
+    const button = Object.assign(element('button', `chip${taskFilter === value ? ' active' : ''}`), { type: 'button' });
+    if (value && value !== 'all') button.append(ownerBadge(value));
+    button.append(element('span', '', `${label} ${countOf(value)}`));
+    button.onclick = () => { taskFilter = taskFilter === value && value !== 'all' ? 'all' : value; boardSig = ''; renderBoard(); };
+    chips.append(button);
+  };
+  chip('all', '전체');
+  for (const name of people) chip(name, name);
+  if (tasks.some(task => !task.owner)) chip('', '담당 없음');
+  body.append(chips);
+
+  if (!tasks.length) body.append(element('p', 'board-hint', '아직 카드가 없습니다. "+ 카드 추가"로 만들거나, 직원에게 "할 일에 올려 줘"라고 하면 PD가 올립니다. 카드는 끌어서 다른 칸으로 옮길 수 있고, 열린 카드는 모든 AI가 항상 보고 있습니다.'));
+  const shown = tasks.filter(task => taskFilter === 'all' || (task.owner || '') === taskFilter);
+
+  if (taskView === 'people') {
+    const groups = [...new Set([...people.filter(name => taskFilter === 'all' || name === taskFilter), ...(shown.some(task => !task.owner) ? [''] : [])])];
+    for (const name of groups) {
+      const mine = shown.filter(task => (task.owner || '') === name);
+      if (!mine.length && taskFilter === 'all') continue;
+      const done = mine.filter(task => task.status === 'done').length;
+      const lane = element('section', 'people-lane');
+      const head = element('div', 'people-head');
+      head.append(ownerBadge(name), element('strong', '', name || '담당 없음'), element('small', '', `진행 중 ${mine.filter(t => t.status === 'doing').length} · 할 일 ${mine.filter(t => t.status === 'todo').length} · 완료 ${done}`));
+      lane.append(head);
+      const meter = element('div', 'people-meter');
+      const fill = element('span');
+      fill.style.width = `${mine.length ? Math.round(done / mine.length * 100) : 0}%`;
+      meter.append(fill);
+      lane.append(meter);
+      const ul = element('ul', 'task-list');
+      for (const task of mine.slice().sort((a, b) => taskColumns.findIndex(c => c[0] === a.status) - taskColumns.findIndex(c => c[0] === b.status))) ul.append(taskCard(current, task));
+      if (!mine.length) ul.append(element('li', 'tree-note', '맡은 카드가 없습니다.'));
+      lane.append(ul);
+      body.append(lane);
+    }
+    return;
+  }
+
+  const columns = element('div', 'kanban');
+  for (const [status, label] of taskColumns) {
+    const list = shown.filter(task => task.status === status);
+    const column = element('section', `kanban-col ${status}`);
+    column.append(element('div', 'kanban-head', `${label} `));
+    column.firstChild.append(element('span', 'kanban-count', String(list.length)));
+    const ul = element('ul', 'task-list');
+    dropZone(current, ul, status);
+    for (const task of (status === 'done' ? list.slice().reverse() : list)) ul.append(taskCard(current, task));
+    if (!list.length) ul.append(element('li', 'tree-note', status === 'todo' ? '여기에 카드를 끌어 놓으세요.' : '비어 있음'));
+    column.append(ul);
+    columns.append(column);
+  }
+  body.append(columns);
 }
 
 function openDecision(current, preset = '') {
@@ -1850,7 +1997,67 @@ async function loadGallery(force) {
   renderBoard();
 }
 
+// ---- Folder tree of the work folder, opened one folder at a time ----
+let fileView = 'recent';
+let tree = { roomId: null, open: new Set(['.']), cache: new Map(), loading: new Set(), error: '' };
+async function loadFolder(rel, force) {
+  if (tree.roomId !== activeId) tree = { roomId: activeId, open: new Set(['.']), cache: new Map(), loading: new Set(), error: '' };
+  if (!force && tree.cache.has(rel) || tree.loading.has(rel)) return;
+  tree.loading.add(rel);
+  try {
+    const response = await fetch(`/api/rooms/${activeId}/tree?path=${encodeURIComponent(rel)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    tree.cache.set(rel, data);
+    tree.error = '';
+  } catch (error) { tree.error = error.message; tree.open.delete(rel); }
+  tree.loading.delete(rel);
+  boardSig = '';
+  renderBoard();
+}
+const sizeText = size => size < 1024 ? `${size}B` : size < 1048576 ? `${(size / 1024).toFixed(size < 10240 ? 1 : 0)}KB` : `${(size / 1048576).toFixed(1)}MB`;
+function drawTree(current, body) {
+  if (tree.roomId !== current.id) tree = { roomId: current.id, open: new Set(['.']), cache: new Map(), loading: new Set(), error: '' };
+  const tools = element('div', 'board-form');
+  tools.append(miniButton('새로고침', () => { for (const rel of tree.open) loadFolder(rel, true); }),
+    miniButton('폴더 열기', () => openFile(current.id, '.', true)));
+  body.append(tools, element('p', 'board-hint', '작업 폴더의 모든 파일입니다. 폴더를 눌러 펼치고, 파일을 누르면 오른쪽에서 미리 봅니다. 미리볼 수 없는 파일은 파일 관리자에서 보여 줍니다.'));
+  if (tree.error) body.append(element('p', 'board-warning', tree.error));
+  const list = element('ul', 'tree-list');
+  const add = (rel, depth, into) => {
+    const data = tree.cache.get(rel);
+    if (!data) { into.append(element('li', 'tree-note', '불러오는 중…')); loadFolder(rel); return; }
+    if (!data.items.length) into.append(element('li', 'tree-note', '비어 있음'));
+    for (const item of data.items) {
+      const li = element('li', 'tree-row');
+      li.style.paddingLeft = `${8 + depth * 16}px`;
+      const open = item.dir && tree.open.has(item.rel);
+      const button = Object.assign(element('button', 'tree-name'), { type: 'button', title: item.rel });
+      button.append(element('span', 'tree-icon', item.dir ? (open ? '▾' : '▸') : previewKind(item.name) ? '▫' : '·'), element('span', '', item.name));
+      button.onclick = () => {
+        if (item.dir) { open ? tree.open.delete(item.rel) : tree.open.add(item.rel); boardSig = ''; renderBoard(); }
+        else if (previewKind(item.name)) openPreview(current.id, item.rel);
+        else openFile(current.id, item.rel, true);
+      };
+      li.append(button, element('small', '', item.dir ? '' : `${ago(item.mtime)} · ${sizeText(item.size)}`));
+      into.append(li);
+      if (open) add(item.rel, depth + 1, into);
+    }
+    if (data.truncated) into.append(element('li', 'tree-note', '항목이 많아 앞의 500개만 보여 줍니다.'));
+  };
+  add('.', 0, list);
+  body.append(list);
+}
+
 function drawFiles(current, body) {
+  const modes = element('div', 'board-form');
+  for (const [mode, label] of [['recent', '최근 산출물'], ['tree', '폴더 구조']]) {
+    const button = miniButton(label, () => { fileView = mode; boardSig = ''; renderBoard(); });
+    button.classList.toggle('active', fileView === mode);
+    modes.append(button);
+  }
+  body.append(modes);
+  if (fileView === 'tree') return drawTree(current, body);
   const tools = element('div', 'board-form');
   tools.append(miniButton('새로고침', () => loadGallery(true)),
     miniButton('시뮬레이터 캡처', () => attempt(async () => { await roomPost(current.id, 'simshot'); alertUser('시뮬레이터 화면을 docs/screenshots에 저장했습니다.'); loadGallery(true); })));
@@ -1933,13 +2140,15 @@ function renderBoard() {
   const open = boardOpen && !!current && !previewFile;
   $('board-panel').hidden = !open;
   workspace.classList.toggle('board-open', open);
+  workspace.classList.toggle('board-wide', open && boardWide && boardTab === 'tasks');
   $('toggle-board').setAttribute('aria-pressed', open);
   if (!open) { boardSig = ''; return; }
   for (const tab of $('board-tabs').children) tab.classList.toggle('active', tab.dataset.tab === boardTab);
   const used = current.messages.reduce((sum, msg) => sum + (msg.usage ? 1 : 0), 0);
   const sig = JSON.stringify([current.id, boardTab, current.pinned,
-    boardTab === 'tasks' ? [current.tasks, ownerChoices(current)] : boardTab === 'decisions' ? current.decisions :
-      boardTab === 'files' ? [gallery.roomId, gallery.files?.length, gallery.loading, gallery.error, [...gallery.picked]] :
+    boardTab === 'tasks' ? [current.tasks, ownerChoices(current), taskView, taskFilter, boardWide] : boardTab === 'decisions' ? current.decisions :
+      boardTab === 'files' ? [fileView, gallery.roomId, gallery.files?.length, gallery.loading, gallery.error, [...gallery.picked],
+        fileView === 'tree' ? [[...tree.open], [...tree.cache].map(([key, value]) => [key, value.items.length]), tree.loading.size, tree.error] : 0] :
         boardTab === 'usage' ? [used, state.rooms.length, Math.round(Date.now() / 600000)] : 0]);
   if (sig === boardSig) return;
   boardSig = sig;
@@ -1947,7 +2156,7 @@ function renderBoard() {
   const content = element('div');
   if (boardTab === 'tasks') drawTasks(current, content);
   else if (boardTab === 'decisions') drawDecisions(current, content);
-  else if (boardTab === 'files') { drawFiles(current, content); loadGallery(false); }
+  else if (boardTab === 'files') { drawFiles(current, content); if (fileView === 'recent') loadGallery(false); }
   else if (boardTab === 'usage') drawTokens(current, content);
   else drawRoomTools(current, content);
   // Keep what the CEO is typing when the board redraws.
@@ -2143,4 +2352,87 @@ function autoPreview(next) {
   boardSig = '';
   const best = latest.files.find(rel => previewKind(rel) === 'frame' && /\.html?$/i.test(rel)) || latest.files.find(rel => previewKind(rel) === 'frame') || latest.files.find(rel => previewKind(rel));
   if (best) openPreview(latest.roomId, best);
+}
+
+// ---- Reply: pick the answers to respond to; their speakers are tagged and quoted in the message ----
+const replies = new Map();   // roomId -> [{ id, tag, who, excerpt }]
+const quoteMark = '> ↩ ';
+
+// A meeting reply holds one **[job]** block per speaker; those jobs are the ones to answer.
+function meetingRoles(current, msg) {
+  if (!msg.meeting) return [];
+  const found = [];
+  for (const [, title] of msg.text.matchAll(/\[([^\]\n]{1,20})\]/g)) {
+    const role = Object.values(state.staff?.roles || {}).find(item => item.title === title.trim());
+    if (role && !found.includes(role)) found.push(role);
+  }
+  return found;
+}
+function tagOf(current, msg) {
+  const role = staffRole(msg.staff) || (msg.role === 'user' ? null : staffOf(current, msg.role));
+  if (current.studio) return msg.role === 'agy' && !role ? '@안티그라비티' : role ? `@${role.title.replace(/\s+/g, '')}` : `@${modelNames[msg.role]}`;
+  return `@${modelNames[msg.role]}`;
+}
+function whoOf(current, msg) {
+  const role = staffRole(msg.staff) || staffOf(current, msg.role);
+  return role ? role.title : modelNames[msg.role] || msg.role;
+}
+// The answers that came after the same question (the AI messages between two of the CEO's messages).
+function answerGroup(current, msg) {
+  const list = current.messages;
+  let start = list.indexOf(msg);
+  while (start > 0 && list[start - 1].role !== 'user') start--;
+  let end = list.indexOf(msg);
+  while (end < list.length - 1 && list[end + 1].role !== 'user') end++;
+  return list.slice(start, end + 1).filter(item => item.role !== 'system' && item.kind !== 'desk' && item.kind !== 'compact' && item.text && item.status !== 'streaming');
+}
+function addReply(current, messages) {
+  const list = replies.get(current.id) || [];
+  for (const msg of messages) {
+    if (list.some(item => item.id === msg.id)) continue;
+    const excerpt = msg.text.replace(/[@＠]/g, '').replace(/[`*_#>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 90);
+    const roles = meetingRoles(current, msg);
+    list.push({ id: msg.id, tag: roles.length ? roles.map(role => `@${role.title.replace(/\s+/g, '')}`).join(' ') : tagOf(current, msg),
+      who: roles.length ? roles.map(role => role.title).join('·') : whoOf(current, msg), excerpt });
+  }
+  replies.set(current.id, list);
+  // Put the speakers' tags at the start of the message, once each.
+  const missing = [...new Set(list.flatMap(item => item.tag.split(' ')))].filter(tag => !composer.value.includes(tag + ' ') && !composer.value.endsWith(tag));
+  if (missing.length) composer.value = `${missing.join(' ')} ${composer.value}`;
+  resizeComposer();
+  drawReplyBar(current);
+  composer.focus();
+  composer.setSelectionRange(composer.value.length, composer.value.length);
+}
+function drawReplyBar(current) {
+  const bar = $('reply-bar');
+  const list = current ? replies.get(current.id) || [] : [];
+  bar.hidden = !list.length;
+  if (!list.length) return bar.replaceChildren();
+  bar.replaceChildren(...list.map(item => {
+    const chip = element('div', 'reply-chip');
+    const remove = Object.assign(element('button', 'reply-remove', '×'), { type: 'button', title: '답장 취소' });
+    remove.onclick = () => {
+      const rest = list.filter(other => other !== item);
+      replies.set(current.id, rest);
+      for (const tag of item.tag.split(' ')) if (!rest.some(other => other.tag.split(' ').includes(tag))) composer.value = composer.value.replace(tag + ' ', '').replace(tag, '');
+      resizeComposer();
+      drawReplyBar(current);
+    };
+    chip.append(element('span', 'reply-arrow', '↩'), element('strong', '', item.who), element('span', 'reply-excerpt', item.excerpt), remove);
+    return chip;
+  }));
+}
+function withReplyQuotes(roomId, text) {
+  const list = replies.get(roomId) || [];
+  // A command (/compact ...) must stay at the start of the message.
+  if (!list.length || text.startsWith('/')) return text;
+  return `${list.map(item => `${quoteMark}${item.who}: ${item.excerpt}`).join('\n')}\n\n${text}`;
+}
+function splitReply(text = '') {
+  const lines = text.split('\n');
+  const quotes = [];
+  while (lines.length && lines[0].startsWith(quoteMark)) quotes.push(lines.shift().slice(quoteMark.length));
+  while (quotes.length && lines.length && !lines[0].trim()) lines.shift();
+  return { quotes, body: quotes.length ? lines.join('\n') : text };
 }

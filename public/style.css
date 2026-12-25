@@ -726,3 +726,73 @@ html[data-theme] .members .member:nth-child(2)::before { content: none; }
 .made-label { font-size: 11px; color: var(--muted); }
 .made-file { padding: 3px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); color: var(--ink); font-size: 12px; font-family: ui-monospace, Menlo, monospace; cursor: pointer; }
 .made-file:hover { background: var(--hover); border-color: var(--violet); }
+
+.board-form .active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.tree-list { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; }
+.tree-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 1px 8px; border-radius: 6px; }
+.tree-row:hover { background: var(--hover); }
+.tree-row small { color: var(--muted); white-space: nowrap; font-size: 11px; }
+.tree-name { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--ink); font: inherit; cursor: pointer; text-align: left; }
+.tree-name span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-icon { width: 12px; flex: none; color: var(--muted); text-align: center; }
+.tree-note { padding: 4px 8px 4px 24px; color: var(--muted); font-size: 12px; }
+
+/* Task board: kanban columns, per-person lanes, filters. */
+html[data-theme] .workspace.board-open.board-wide { grid-template-columns: minmax(0, 1fr) minmax(560px, 66vw); }
+@media (max-width: 900px) { html[data-theme] .workspace.board-open.board-wide { grid-template-columns: minmax(0, 1fr); } }
+.task-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.task-bar .seg { display: inline-flex; margin-left: auto; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.task-bar .seg button { padding: 5px 12px; border: 0; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.task-bar .seg button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.task-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.task-chips .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 4px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); color: var(--ink); font-size: 12px; cursor: pointer; }
+.task-chips .chip:first-child { padding-left: 10px; }
+.task-chips .chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.owner-badge { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; border-radius: 50%; background: #888; color: #fff; font-size: 11px; font-weight: 700; }
+.kanban { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
+.board-wide .kanban { gap: 14px; }
+@media (max-width: 760px) { .kanban { grid-template-columns: minmax(0, 1fr); } }
+.kanban-col { background: var(--hover); border-radius: 12px; padding: 8px; min-width: 0; }
+.kanban-head { display: flex; align-items: center; gap: 6px; padding: 2px 4px 8px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.kanban-col.doing .kanban-head { color: var(--accent); }
+.kanban-col.done .kanban-head { color: #3f9d6a; }
+.kanban-count { padding: 0 7px; border-radius: 99px; background: var(--card); font-size: 11px; font-weight: 600; }
+.task-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-height: 48px; border-radius: 10px; }
+.task-list.over { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.task-card { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); box-shadow: 0 1px 2px #0000001a; cursor: pointer; font-size: 13px; }
+.task-card:hover { border-color: var(--accent); }
+.task-card.dragging { opacity: .45; }
+.task-card.done .task-title { text-decoration: line-through; color: var(--muted); }
+.task-top { display: flex; align-items: baseline; gap: 6px; }
+.task-title { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
+.task-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.task-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11px; color: var(--muted); }
+.task-owner { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-due { white-space: nowrap; margin-left: auto; padding: 1px 7px; border-radius: 99px; background: var(--hover); }
+.task-due.late { background: #e0443a26; color: #e0443a; font-weight: 600; }
+.task-move { margin-left: auto; max-width: 74px; padding: 1px 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--muted); font-size: 11px; }
+.task-due + .task-move { margin-left: 0; }
+.priority { flex: none; padding: 0 6px; border-radius: 5px; font-size: 10px; font-weight: 700; }
+.priority.high { background: #e0443a26; color: #e0443a; }
+.priority.low { background: var(--hover); color: var(--muted); }
+.people-lane { margin-bottom: 14px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--hover); }
+.people-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.people-head small { margin-left: auto; color: var(--muted); font-size: 11px; }
+.people-meter { height: 4px; margin-bottom: 10px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.people-meter span { display: block; height: 100%; background: #3f9d6a; }
+.danger-text { color: #e0443a; }
+
+/* Reply: quoted answers above the composer and above the sent message. */
+.reply-bar { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px 0; }
+.reply-chip { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px 10px; border-left: 3px solid var(--accent); border-radius: 6px; background: var(--hover); font-size: 12px; min-width: 0; }
+.reply-arrow { color: var(--accent); }
+.reply-chip strong { flex: none; }
+.reply-excerpt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.reply-remove { flex: none; width: 20px; height: 20px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; }
+.reply-remove:hover { background: var(--active); color: var(--ink); }
+.reply-quote { max-width: 100%; margin-bottom: 4px; padding: 3px 10px; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--hover); color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.reply-quote::before { content: '↩ '; color: var(--accent); }
+
+.check-field { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; font-size: 13px; cursor: pointer; }
+.check-field input { margin-top: 3px; }
+.attachments { max-height: 168px; overflow-y: auto; }

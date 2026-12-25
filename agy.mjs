@@ -62,8 +62,12 @@ export async function inspectAgy() {
     const percent = cells.find(cell => /^\d+(\.\d+)?%$/.test(cell));
     if (!percent) continue;
     const reset = Date.parse(cells.find(cell => /^\d{4}-\d\d-\d\dT/.test(cell)) || '');
-    limits[/week/i.test(line) ? 'week' : /5.?h|hour/i.test(line) ? 'fiveHour' : 'week'] =
-      { remaining: Number.parseFloat(percent), ...(Number.isFinite(reset) ? { resetsAt: reset } : {}), checkedAt: Date.now() };
+    // Two model groups are listed ("Gemini Models", "Claude and GPT models"). The Gemini group is the main one.
+    const other = /claude|gpt/i.test(cells[0] || '');
+    const slot = /week/i.test(line) ? 'week' : /5.?h|hour/i.test(line) ? 'fiveHour' : 'week';
+    const value = { remaining: Number.parseFloat(percent), ...(Number.isFinite(reset) ? { resetsAt: reset } : {}), checkedAt: Date.now() };
+    if (other) (limits.other ||= {})[slot] = value;
+    else limits[slot] = value;
   }
   return { bin, limits };
 }
@@ -72,13 +76,15 @@ export async function inspectAgy() {
 // access: 'chat' reads only, 'ask' edits files and runs only the commands in `allow`,
 // 'auto' lets agy's own reviewer decide, 'full' approves everything.
 // conversation: id of an earlier agy conversation to continue. onText(text) gets the reply so far, onTool(label) what agy is doing.
-export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, hardLimitMs = 60 * 60 * 1000, onChild, model, effort, access = 'ask', allow = [], conversation, onText, onTool, onActivity, addDirs = [] } = {}) {
+export function askAgy(prompt, { cwd, signal, timeoutMs = 15 * 60 * 1000, hardLimitMs = 60 * 60 * 1000, onChild, model, effort, access = 'ask', allow = [], conversation, onText, onTool, onActivity, addDirs = [], browser = false } = {}) {
   const bin = findAgy();
   if (!bin) return Promise.resolve({ text: '', error: 'agy가 설치되어 있지 않습니다.' });
   const rules = allow.filter(item => typeof item === 'string' && item.trim()).map(item => `command(${item.trim()})`);
+  // Screen control: agy's browser agent opens pages in the CEO's own Chrome (remote debugging must be on). Opening addresses is allowed only when the room switched it on.
+  const browserRules = browser && access !== 'chat' ? ['execute_url(*)'] : [];
   const args = ['-p', prompt, '--output-format', 'stream-json',
     ...(access === 'full' ? ['--dangerously-skip-permissions'] : ['--mode', { chat: 'plan', auto: 'auto' }[access] || 'accept-edits']),
-    ...(rules.length && (access === 'ask' || access === 'chat') ? ['--settings', JSON.stringify({ permissions: { allow: rules } })] : []),
+    ...((rules.length && (access === 'ask' || access === 'chat')) || browserRules.length ? ['--settings', JSON.stringify({ permissions: { allow: [...(access === 'ask' || access === 'chat' ? rules : []), ...browserRules] } })] : []),
     ...(conversation ? ['--conversation', conversation] : []),
     ...addDirs.flatMap(folder => ['--add-dir', folder]),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];

@@ -33,9 +33,17 @@ const sideJobs = new Map();
 const roomJobs = id => [jobs.get(id), ...(sideJobs.get(id) || [])].filter(Boolean);
 // AIs that still have something to do in a running job of this room.
 const busyProviders = id => new Set(roomJobs(id).flatMap(job => job.pending || []));
+// The usage cards follow the work: a few seconds after a reply ends, the limits are read again.
+let usageTimer;
+function refreshUsageSoon() {
+  clearTimeout(usageTimer);
+  usageTimer = setTimeout(() => refreshAccounts(true).catch(console.error), 4000);
+}
+
 function dropJob(id, job) {
   if (jobs.get(id) === job) jobs.delete(id);
   sideJobs.get(id)?.delete(job);
+  refreshUsageSoon();
 }
 async function abortAll(id) {
   const list = roomJobs(id);
@@ -513,8 +521,10 @@ function message(role, text, status = 'done') {
 
 // Attached images. The type comes from the file's own bytes, never from the request.
 const imageTypes = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
-const maxImages = 4;
+const maxImages = 20;
 const maxImageBytes = 5 * 1024 * 1024;
+// All images of one message together. Models take about 32MB per request once encoded, so this stays below that.
+const maxTotalImageBytes = 18 * 1024 * 1024;
 const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function imageKind(bytes) {
@@ -545,6 +555,7 @@ function saveImages(room, input) {
     const name = typeof item.name === 'string' ? visibleReply(item.name).trim().slice(0, 80) : '';
     return { bytes, kind, name };
   });
+  if (decoded.reduce((sum, item) => sum + item.bytes.length, 0) > maxTotalImageBytes) fail(400, '이미지는 한 번에 합쳐서 18MB까지 첨부할 수 있습니다. 장수를 줄이거나 작게 줄여서 보내세요.');
   if (!decoded.length) return [];
   const folder = roomUploads(room.id);
   mkdirSync(folder, { recursive: true });
@@ -665,6 +676,38 @@ const withPinScript = html => /<\/body>/i.test(html) ? html.replace(/<\/body>(?!
 // Files in the work folder worth showing in the gallery: pages, images and notes, newest first.
 const galleryTypes = new Set(['html', 'htm', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'md']);
 const gallerySkip = new Set(['node_modules', 'data', 'runtime', 'build', 'DerivedData', 'Pods', '__pycache__', 'dist']);
+// One level of the work folder, like opening a folder in a file manager. Folders first, then files by name.
+// Only inside the work folder; links are not followed and the version-control folder is left out.
+// Optional card details: priority, due date (YYYY-MM-DD) and a short note.
+function taskDetails(data) {
+  const details = {};
+  if (['high', 'low'].includes(data.priority)) details.priority = data.priority;
+  if (/^\d{4}-\d\d-\d\d$/.test(String(data.due || ''))) details.due = data.due;
+  const note = String(data.note || '').trim().slice(0, 500);
+  if (note) details.note = note;
+  return details;
+}
+
+function listFolder(room, input) {
+  const found = resolveInWorkspace(room, input);
+  if (!found || !found.directory) fail(404, '작업 폴더 안에서 이 폴더를 찾을 수 없습니다.');
+  const base = realpathSync(workspaceFor(room));
+  const items = [];
+  let truncated = false;
+  for (const entry of readdirSync(found.real, { withFileTypes: true })) {
+    if (entry.isSymbolicLink() || entry.name === '.git' || entry.name === '.DS_Store') continue;
+    const full = join(found.real, entry.name);
+    if (items.length >= 500) { truncated = true; break; }
+    try {
+      const info = statSync(full);
+      if (entry.isDirectory()) items.push({ name: entry.name, rel: relative(base, full), dir: true, mtime: Math.round(info.mtimeMs) });
+      else if (entry.isFile()) items.push({ name: entry.name, rel: relative(base, full), dir: false, size: info.size, mtime: Math.round(info.mtimeMs) });
+    } catch {}
+  }
+  items.sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, 'ko', { numeric: true }));
+  return { path: found.rel, items, truncated };
+}
+
 function listArtifacts(room) {
   const base = realpathSync(workspaceFor(room));
   const found = [];
@@ -884,6 +927,11 @@ function changedFiles(room, before) {
   } catch { return []; }
 }
 
+// Only when the room allows screen control. agy reaches the browser agent through invoke_subagent.
+const agyBrowserRules = [
+  'Screen control is allowed in this room. When a task needs a real web page or browser (open a site, click, type, attach a file, read what is on the page), call invoke_subagent with the agent named "browser", wait until it finishes, read its result and report it. Never say you have no browser tool before trying this.',
+  'If the browser agent says it cannot connect to Chrome, tell the CEO exactly: open Chrome, go to chrome://inspect/#remote-debugging, turn remote debugging on, then ask again. Do not log in, solve captchas or enter passwords for the CEO, and do not press final submit or generate buttons without the CEO saying so in this message.',
+];
 const agyRules = [
   'You are answering in a team chat room, not writing a document. Reply as a chat message: short and direct (12 lines or fewer unless asked for more), in the CEO\'s language.',
   'Save any file you make inside the project folder (for example under assets/ or docs/design/) and name its path in `code` format in your reply so the CEO can open it from the chat. Do not write an answer file.',
@@ -927,6 +975,7 @@ function agyPrompt(room, { roleIds, ask, meeting, exclude, fresh, images = [] })
   return [
     designerInstruction(roleIds, db.studio, room.concept),
     ...agyRules,
+    ...(room.agyBrowser && (room.access?.agy || 'ask') !== 'chat' ? agyBrowserRules : []),
     ...(roomNotes(room) ? ['', roomNotes(room)] : []),
     ...(meeting ? ['This is a team meeting. Speak only for the jobs listed above that have something to add, each as a short block that starts with **[job name]**.'] : []),
     ...(starting && room.memory?.agy?.text ? ['', 'Your own memory note of the earlier conversation (it covers everything before the messages below):', room.memory.agy.text] : []),
@@ -965,7 +1014,7 @@ async function runAgyChat(room, job, options) {
   const filesBefore = access === 'chat' ? null : fileStamps(room);
   let lastUpdate = 0;
   const ask = fresh => askAgy(agyPrompt(room, { ...options, fresh }), {
-    cwd: workspace, signal, access, allow: room.agyAllow || [], conversation: fresh ? undefined : lane.conversation,
+    cwd: workspace, signal, access, allow: room.agyAllow || [], browser: Boolean(room.agyBrowser), conversation: fresh ? undefined : lane.conversation,
     model: room.agyModel, effort: room.agyEffort, addDirs: options.images?.length ? [...new Set(options.images.map(path => dirname(path)))] : [],
     onText(text) {
       msg.text = visibleReply(text);
@@ -1769,6 +1818,12 @@ const server = createServer(async (req, res) => {
       return res.end(readFileSync(join(root, 'public', file)));
     }
     if (req.method === 'GET' && path === '/api/state') return reply(res, 200, snapshot());
+    const tree = req.method === 'GET' && path.match(/^\/api\/rooms\/([\w-]+)\/tree$/);
+    if (tree) {
+      const owner = db.rooms.find(item => item.id === tree[1]);
+      if (!owner) fail(404, '대화방을 찾을 수 없습니다.');
+      return reply(res, 200, listFolder(owner, new URL(req.url, `http://${expectedHost}`).searchParams.get('path') || '.'));
+    }
     const gallery = req.method === 'GET' && path.match(/^\/api\/rooms\/([\w-]+)\/artifacts$/);
     if (gallery) {
       const owner = db.rooms.find(item => item.id === gallery[1]);
@@ -1999,11 +2054,18 @@ const server = createServer(async (req, res) => {
       if (data.op === 'add') {
         if (typeof data.title !== 'string' || !data.title.trim()) fail(400, '할 일을 입력하세요.');
         if (room.tasks.length >= 200) fail(400, '할 일이 너무 많습니다. 끝낸 일을 지워 주세요.');
-        room.tasks.push({ id: randomUUID(), title: data.title.trim().slice(0, 120), owner: String(data.owner || '').trim().slice(0, 40), status: 'todo', createdAt: Date.now() });
+        room.tasks.push({ id: randomUUID(), title: data.title.trim().slice(0, 120), owner: String(data.owner || '').trim().slice(0, 40), status: 'todo', createdAt: Date.now(), ...taskDetails(data) });
       } else {
         const task = room.tasks.find(item => item.id === data.id);
         if (!task) fail(404, '할 일을 찾을 수 없습니다.');
         if (data.op === 'remove') room.tasks.splice(room.tasks.indexOf(task), 1);
+        else if (data.op === 'edit') {
+          if (typeof data.title !== 'string' || !data.title.trim()) fail(400, '할 일 제목을 입력하세요.');
+          task.title = data.title.trim().slice(0, 120);
+          task.owner = String(data.owner || '').trim().slice(0, 40);
+          Object.assign(task, { priority: undefined, due: undefined, note: undefined }, taskDetails(data));
+          for (const key of ['priority', 'due', 'note']) if (task[key] === undefined) delete task[key];
+        }
         else if (data.op === 'move' && ['todo', 'doing', 'done'].includes(data.status)) {
           task.status = data.status;
           if (data.status === 'done') task.doneAt = Date.now(); else delete task.doneAt;
@@ -2027,7 +2089,7 @@ const server = createServer(async (req, res) => {
     if (match[2] === 'duplicate') {
       // Same settings and work folder, no messages.
       const copy = newRoom(`${room.name} 복사`.slice(0, 50));
-      for (const key of ['models', 'modelIds', 'effort', 'access', 'staff', 'studio', 'concept', 'workDir', 'autoCompact', 'agyAllow', 'agyModel', 'agyEffort', 'qwenEffort']) {
+      for (const key of ['models', 'modelIds', 'effort', 'access', 'staff', 'studio', 'concept', 'workDir', 'autoCompact', 'agyAllow', 'agyBrowser', 'agyModel', 'agyEffort', 'qwenEffort']) {
         if (room[key] !== undefined) copy[key] = JSON.parse(JSON.stringify(room[key]));
       }
       copy.decisions = JSON.parse(JSON.stringify(room.decisions || []));
@@ -2082,6 +2144,7 @@ const server = createServer(async (req, res) => {
       room.workDir = workDir;
       room.access = Object.fromEntries([...pcProviders, ...(data.access.agy != null ? ['agy'] : [])].map(provider => [provider, data.access[provider]]));
       if (data.agyAllow) room.agyAllow = [...new Set(data.agyAllow.map(item => item.trim()).filter(Boolean))];
+      if (typeof data.agyBrowser === 'boolean') room.agyBrowser = data.agyBrowser;
       sync();
       return reply(res, 200, { ok: true });
     }
